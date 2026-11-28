@@ -108,7 +108,13 @@ public class QemuStub {
     # is always run as a child process and captured with 2>&1 - never dot-sourced.
     function Invoke-Launcher([string[]] $LauncherArgs) {
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher) + $LauncherArgs
-        return (& powershell @a 2>&1 | Out-String)
+        # A launcher that REFUSES to launch is a case under test, not a test failure:
+        # one case asserts the -Display none + GL-device refusal. Under Windows PowerShell
+        # 5.1 any native stderr while $ErrorActionPreference is Stop becomes a terminating
+        # NativeCommandError, which would abort the suite before the assertion is reached.
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { return (& powershell @a 2>&1 | Out-String) } finally { $ErrorActionPreference = $prevEap }
     }
     function Get-CmdLine([string] $Out) {
         $line = ($Out -split "`n" | Where-Object { $_ -match 'qemu-system-x86_64\.exe' -and $_ -match '-machine' } | Select-Object -First 1)
