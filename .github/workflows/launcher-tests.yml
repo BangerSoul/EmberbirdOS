@@ -1,9 +1,11 @@
 name: launcher-tests
 
-# Runs the frozen M0 launcher regression suite (tools/qemu/tests/Test-Launcher.ps1)
-# on every change. M0 is ACCEPTED and frozen, and the M2 execution spec forbids
-# modifying the launcher, so this job exists to prove that nothing - including the
-# M2 work around it - has disturbed it.
+# Runs the M0 launcher regression suite (tools/qemu/tests/Test-Launcher.ps1) on every
+# change. M0 is ACCEPTED and frozen, and the M2 execution spec forbids modifying the
+# launcher, so this job exists to prove that nothing - including the M2 work around it -
+# has disturbed it. The single recorded exception is revision m0-r1 (2026-11-28): the
+# audit fixes for RTC/userdata durability/GPU property probing landed as one reviewed
+# revision, and the suite's cases for them are what keep them from regressing.
 #
 # The suite is fully self-contained: it compiles a stub qemu-system-x86_64.exe,
 # stages matched/mismatched OVMF firmware pairs in throwaway directories, and drives
@@ -34,7 +36,7 @@ jobs:
 
       # Windows PowerShell 5.1, matching the launcher's own #Requires -Version 5.1
       # and the stub-process model the suite relies on.
-      - name: Run the 17-assertion suite (Windows PowerShell 5.1)
+      - name: Run the 28-assertion suite (Windows PowerShell 5.1)
         shell: powershell
         run: |
           .\tools\qemu\tests\Test-Launcher.ps1
