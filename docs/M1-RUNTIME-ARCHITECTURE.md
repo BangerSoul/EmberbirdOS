@@ -126,7 +126,7 @@ Variants: `BLISS_BUILD_VARIANT` = `vanilla` / `gapps` / `foss`; `BLISS_SPECIAL_V
 
 - **Use the android-generic "Zenith" (Linux 6.18, GKI/ACK fork) kernel shipped with `arcadia-x86` — do not roll our own.** It already carries the binder, virtio, and PC-hardware config an x86_64 Android guest needs, tracked against Android 16-era GKI.
 - **binder via `binderfs`** (`CONFIG_ANDROID_BINDER_IPC` + `CONFIG_ANDROID_BINDERFS`) **+ `memfd`.** `ashmem` is deprecated/removed on modern kernels — the guest must use the binderfs+memfd path, not legacy ashmem. **[H]**
-- **virtio built-in:** `virtio-gpu`, `virtio-blk`, `virtio-net`, `virtio-snd`, `virtio-input`, `vsock` — all compiled in so the launcher's device model has kernel support without module-load races at first stage.
+- **virtio built-in:** `virtio-gpu`, `virtio-blk`, `virtio-net`, `virtio-input` — the set the v1 device model actually uses, compiled in so the HALs bind without module-load races at first stage. `virtio-snd` and `vsock` stay compiled in as cheap insurance **only**: the v1 plan does not use them (audio goes over RDP; Windows has no `vhost-vsock`), so their presence must not be read as a host-side commitment.
 - **CPU model under WHPX = `-cpu host` (or `max`), never a fixed/generic model.** Research-confirmed highest-risk item: a generic `-cpu` crashes Android native libraries — the Cuttlefish precedent is a **SIGILL in `libcrypto`/BoringSSL** on AVX/SHA-NI paths when the exposed CPU lacks features the prebuilt libs assume. `-cpu host` passes the real feature set through WHPX and avoids the class entirely. This is a **kernel/CPU-exposure architecture decision**, and it aligns with the M0 launcher's WHPX configuration. **[H]**
 
 **Status: DECIDED.**
@@ -151,11 +151,13 @@ This is the sub-decision the research **changed most**. The prior plan assumed t
 - **Accelerated GPU = formal architecture gate `GRFX-GATE-01`, resolved at M3 (Graphics Proof):** *custom EmberbirdOS-QEMU-Windows (rutabaga+gfxstream)* **vs.** *pull crosvm-on-Windows forward.* Decision criteria: buildability of gfxstream-on-Windows-QEMU, capset stability for Android guests, and measured render correctness. **OPEN.**
 - **Guest ICD:** primary = **AOSP gfxstream `vulkan.ranchu` + GLES-emulation libs** (most-tested, sourced from the emulator images); alternative = **Mesa `gfxstream_vk`** ("gfxstream-experimental", merged Mesa 24.3). **Do not confuse with Venus** (`virtio_icd`) — that is the Linux-guest path and is not our route. **[H]**
 
-### Launcher implication (NOT a launcher bug)
+### Launcher implication (and the one change this finding did force)
 
-The M0 launcher's frozen GPU device fallback order — `virtio-gpu-rutabaga` (`…,gfxstream-vulkan=on,hostmem=256M,blob=true`) → `virtio-vga-gl` → `virtio-gpu-gl-pci` → `virtio-gpu-pci` (software) — has **accelerated rungs that presuppose a custom EmberbirdOS-QEMU**. Against a stock QEMU-for-Windows binary, `-device help` will not advertise the accelerated devices and the probe **correctly degrades to software `virtio-gpu-pci`**. The launcher is behaving as designed; `GRFX-GATE-01` is what makes the top rungs *reachable*. No launcher change is warranted by this finding.
+The M0 launcher's GPU device fallback order — `virtio-gpu-rutabaga` → `virtio-vga-gl` → `virtio-gpu-gl-pci` → `virtio-gpu-pci` (software) — has **accelerated rungs that presuppose a custom EmberbirdOS-QEMU**. Against a stock QEMU-for-Windows binary the accelerated models are absent and selection **correctly degrades to software `virtio-gpu-pci`**. `GRFX-GATE-01` is what makes the top rungs *reachable*.
 
-**Status: baseline DECIDED; `GRFX-GATE-01` OPEN (resolve at M3).**
+The finding did force one change, because "the model exists" and "the model does what we need" are different questions. The launcher no longer emits a fixed `virtio-gpu-rutabaga,gfxstream-vulkan=on,hostmem=256M,blob=true`: it runs `-device <model>,help`, **requires** `gfxstream-vulkan` (the capset that is the entire point of the device), and adds `hostmem`/`blob` only where the build implements them. Without that, a build shipping the model with a different property set would abort the launch with `Property ... not found` *after* the command line was assembled — the graphics gate decided by a runtime error on the owner's machine instead of by a check. Two corrections came with it: `gl=on` is now derived from the selected device rather than assumed, and `-HostGl off` exists because a build can advertise `virtio-*-gl` and still have no GL context (QEMU-for-Windows ships with OpenGL disabled, per #564). Both are pinned by `tools/checks/check-powershell-static.py` and the Windows suite.
+
+**Status: baseline DECIDED; `GRFX-GATE-01` OPEN (resolve at M3b; M3a is the 2D-correct closing gate — see [M3-GRAPHICS-GATE.md](M3-GRAPHICS-GATE.md)).**
 
 ---
 
