@@ -32,7 +32,7 @@ jobs:
     name: offline suite + pytest contracts
     runs-on: ubuntu-latest
     steps:
-      - name: Check out (full history: the suite checks committed artifacts are unchanged)
+      - name: Check out with full history (the suite asserts committed artifacts are unchanged)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
