@@ -10,7 +10,8 @@ name: offline-checks
 #   nothing ran them on a push - so a change could break them and still merge green.
 #   That mattered as soon as tools/checks/check-powershell-static.py started pinning
 #   launcher invariants (RTC=utc, writethrough, the GPU property probe) for Linux,
-#   where no PowerShell runtime exists.
+#   where the static checks are the source-level guard; the runner's own pwsh covers
+#   the part of the PowerShell tooling that can be executed without Windows.
 #
 # It runs the same two commands a developer runs locally, with no extra flags, so a
 # local green is the same signal as CI green.
@@ -50,3 +51,10 @@ jobs:
 
       - name: Verifier-contract tests (pytest over tools/)
         run: python3 -m pytest -q tools
+
+      # The X3-X5 capture suite needs a PowerShell host but no QEMU, no guest and no
+      # Windows: it drives stubbed adb and launcher. ubuntu-latest ships pwsh, so the
+      # same 33 assertions run on both platforms - the Windows job proves 5.1, this
+      # one proves that the capture's paths are not silently Windows-only.
+      - name: Capture-evidence suite (pwsh)
+        run: pwsh -NoProfile -File tools/qemu/tests/Test-CaptureEvidence.ps1
