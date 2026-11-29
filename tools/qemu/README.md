@@ -126,7 +126,9 @@ evidence needs `-Force`. Exit codes: `0` pass, `1` evidence failure, `2` precond
 
 `tests/Test-CaptureGraphics.ps1` drives every failure branch with a stub adb: a synthetic 30 fps
 latency series must be recorded as 30 and rejected, and a substituted screenshot cannot satisfy
-the gate because the PNG is compared byte for byte.
+the gate because the PNG is compared byte for byte. The suite carries two stubs, a bash one for
+Linux and a PowerShell one for Windows, so a parity section runs the PowerShell stub on any
+platform and the static checks fail if only one of them answers a bare `getprop`.
 
 ## Anti-cheat note
 
