@@ -18,7 +18,7 @@ Prove that the **pinned** BlissOS `arcadia-x86` guest (manifest repo revision `9
 ## 2. Preconditions (all must hold before §4.1 runs)
 
 - **P1 — M1 owner acceptance recorded** (the gate). ✅ **SATISFIED `2026-09-24`.** Without it, stop here — with it, §4 runs.
-- **P2 — Frozen M0 launcher** ([`../tools/qemu/launch-emberbird.ps1`](../tools/qemu/launch-emberbird.ps1)); its 17-assertion suite (`../tools/qemu/tests/Test-Launcher.ps1`) green. The launcher is **not** modified during M2 (see §4.3).
+- **P2 — Frozen M0 launcher** ([`../tools/qemu/launch-emberbird.ps1`](../tools/qemu/launch-emberbird.ps1)); its 28-assertion suite (`../tools/qemu/tests/Test-Launcher.ps1`) green. The launcher is **not** modified during M2 (see §4.3, which records the single `m0-r1` exception).
 - **P3 — Host:** Windows 11 + Windows Hypervisor Platform; QEMU-for-Windows; OVMF; adequate disk/RAM for a full `repo sync` + build (tens of GB) if building from source.
 - **P4 — WSL2 coexistence** confirmed via `launch-emberbird.ps1 -Check` (no Hyper-V conflict).
 - **P5 — Isolated/expendable host** acknowledged for `HYPERV-SEC-01` (anti-cheat interaction; [`M1-RUNTIME-ARCHITECTURE.md`](M1-RUNTIME-ARCHITECTURE.md) §10). WHPX is never toggled silently.
@@ -64,6 +64,8 @@ Build the `arcadia-x86` target from the locked manifest, **or** acquire the pinn
 ```
 
 **Do not modify the launcher.** If a launcher change proves necessary to boot, that is an **M0-reopen decision for the owner**, not an inline edit — record the needed change as a finding and stop.
+
+**Recorded exception — `m0-r1` (2026-11-28).** The 2026-11 architecture audit found five launcher defects that do not change *what* is booted but change *whether the boot and its evidence are trustworthy*: the RTC was `base=localtime` (Android reads the RTC as UTC, so a non-UTC host boots with a clock offset and breaks TLS/logins), the userdata disk was `cache=writeback` (a host crash can silently corrupt the one disk a user cannot rebuild), the gfxstream device string was emitted without checking that the build accepts its properties, `gl=on` was assumed rather than derived from the selected device, and `-accel whpx,ssd=off` was unreachable. They were landed as a single reviewed revision and are pinned by the Windows suite (28 assertions) and `tools/checks/check-powershell-static.py`. **Approved by the owner on `2026-11-28`: keep `m0-r1`, do not revert.** **Boot evidence for X3–X6 must record `launcher revision: m0-r1`** (printed by `-Check` and by the launch summary). The freeze then resumes: further launcher changes are again M0-reopen decisions.
 
 ### 4.4 Capture usable-UI + ADB evidence
 

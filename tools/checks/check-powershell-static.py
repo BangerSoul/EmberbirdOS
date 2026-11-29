@@ -332,6 +332,95 @@ def test_provisioner_extraction() -> None:
     )
 
 
+def test_launcher_qemu_arguments() -> None:
+    print("== launcher: QEMU argument invariants ==")
+    src = read(LAUNCHER)
+    suite = read(LAUNCHER_SUITE)
+
+    # Android reads the RTC as UTC and applies the timezone itself. base=localtime is
+    # the Windows-guest convention and boots the guest with a clock offset on every
+    # non-UTC host, which breaks TLS, logins and scheduled work.
+    check(
+        "the RTC is base=utc",
+        "'-rtc', 'base=utc'" in src,
+        "the guest clock is no longer pinned to UTC",
+    )
+    check(
+        "no base=localtime remains",
+        "base=localtime" not in src,
+        "localtime is the Windows-guest convention, not Android's",
+    )
+
+    # writeback lets a guest fsync return before the host has persisted the data, so a
+    # host crash or power loss corrupts the one disk a user cannot rebuild: userdata.
+    check(
+        "the userdata disk uses cache=writethrough",
+        "cache=writethrough" in src,
+        "the persistent profile disk lost its durability guarantee",
+    )
+    check(
+        "no cache=writeback remains",
+        "cache=writeback" not in src,
+        "writeback on the Android profile disk can corrupt it on a host crash",
+    )
+
+    # gl=on belongs to the display only when the chosen device actually needs a GL
+    # context; asking for it unconditionally makes a software build fail to start.
+    check(
+        "gl=on is conditional on the picked device",
+        '$disp = $Display; if ($gpuDev.Gl) { $disp = "$Display,gl=on" }' in src,
+        "the display no longer derives gl=on from the device's own Gl flag",
+    )
+    check(
+        "a GL device with -Display none is refused",
+        "cannot host a GL device" in src,
+        "that combination fails at startup; it must be rejected at assembly time",
+    )
+
+    # -accel whpx,ssd=off is a mitigation trade, so it must stay opt-in and must never
+    # be combined with -machine accel= (QEMU rejects two accelerators).
+    check(
+        "ssd=off is confined to -WhpxSsdOff",
+        "if (-not $NoAccel -and $WhpxSsdOff) { $accelArgs = @('-accel', 'whpx,ssd=off') }" in src,
+        "the large-MMIO lever is no longer gated behind its switch",
+    )
+    check(
+        "the default still emits -machine q35,accel=",
+        '"q35,accel=$accel"' in src,
+        "the default accelerator shape changed",
+    )
+
+    # The gfxstream string must be assembled from the device's accepted properties:
+    # `-device help` proves the model exists, `-device <model>,help` proves the build
+    # implements the property. Trusting the model list is how a graphics gate gets
+    # decided by "Property ... not found" after launch.
+    check(
+        "the property probe exists",
+        "function Get-QemuDeviceProps" in src and '"$Model,help"' in src,
+        "device properties are no longer probed",
+    )
+    check(
+        "gfxstream-vulkan is required for the rutabaga rung",
+        "Test-QemuDeviceProp 'virtio-gpu-rutabaga' 'gfxstream-vulkan'" in src,
+        "the rutabaga rung no longer checks for the capset it exists to provide",
+    )
+    check(
+        "the hardcoded rutabaga device string is gone",
+        "virtio-gpu-rutabaga,gfxstream-vulkan=on,hostmem=256M,blob=true" not in src,
+        "an unverified property string is back in the launcher",
+    )
+    check(
+        "the suite drives property acceptance",
+        "STUB_PROPS" in suite,
+        "Test-Launcher.ps1 no longer exercises the property probe",
+    )
+    check(
+        "the suite covers -WhpxSsdOff and -HostGl",
+        "-WhpxSsdOff" in suite and "-HostGl" in suite,
+        "a launcher switch lost its regression case",
+    )
+
+
 def main() -> int:
     print("EmberbirdOS - PowerShell static checks (no PowerShell runtime required)")
     print()
@@ -340,6 +429,7 @@ def main() -> int:
     test_files()
     test_dangling_symbols()
     test_launcher_dryrun_fast_path()
+    test_launcher_qemu_arguments()
     test_provisioner_extraction()
 
     print()

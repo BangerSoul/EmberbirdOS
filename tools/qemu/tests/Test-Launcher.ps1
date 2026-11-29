@@ -5,20 +5,26 @@
 
 .DESCRIPTION
     Exercises the launcher with NO real QEMU / OVMF present. It compiles a tiny
-    console stub that impersonates qemu-system-x86_64.exe (answering --version and,
-    driven by the STUB_DEVICES env var, "-device help"), stages matched and
-    mismatched OVMF firmware sets in throwaway directories, and drives the
-    launcher's -Check and -DryRun code paths. Without booting anything, it asserts:
+    console stub that impersonates qemu-system-x86_64.exe (answering --version,
+    "-device help" from STUB_DEVICES, and "<model>,help" property lists from
+    STUB_PROPS), stages matched and mismatched OVMF firmware sets in throwaway
+    directories, and drives the launcher's -Check and -DryRun code paths. Without
+    booting anything, it asserts:
       * the launcher parses and is pure ASCII, with no dangling references to
         symbols removed during refactoring;
       * -DryRun is side-effect-free (writes no userdata disk / NVRAM copy);
       * the assembled QEMU command is correct for .qcow2 / .img / .iso guests
         (WHPX accel, NO kernel-irqchip flag, -vga none ordered before virtio-gpu,
-        extension-correct format=, ADB hostfwd on 127.0.0.1:58526);
+        extension-correct format=, ADB hostfwd on 127.0.0.1:58526), with the
+        Android-correct RTC (base=utc), a durable userdata cache (writethrough),
+        gl=on only for a GL device, and -accel whpx,ssd=off confined to -WhpxSsdOff;
       * OVMF CODE/VARS resolve as a build-matched family PAIR - never a cross-family
         mix, and the combined OVMF.fd is never used as a split-pflash member;
       * GPU device auto-selection honours the documented fallback order
-        rutabaga(gfxstream) > virtio-vga-gl > virtio-gpu-gl > software.
+        rutabaga(gfxstream) > virtio-vga-gl > virtio-gpu-gl > software, reads the
+        device's PROPERTY list before trusting gfxstream-vulkan/hostmem/blob, and
+        honours -HostGl off;
+      * a GL device with -Display none is refused at assembly time.
 
     Exits 0 when every assertion passes, 1 otherwise (CI-friendly). Leaves nothing
     behind outside its own temp workspace and never writes into the repo.
@@ -58,6 +64,8 @@ try {
     # probe succeeds); "-device help" echoes the pipe-delimited STUB_DEVICES
     # env var, which child powershell processes inherit - that is how the GPU
     # fallback cases feed a controlled device list into Select-GpuDevice.
+    # "<model>,help" echoes STUB_PROPS the same way, as the model's property list,
+    # which is how the property-acceptance cases feed a controlled build.
     $stubExe  = Join-Path $work 'qemu-system-x86_64.exe'
     $stubCode = @'
 using System;
@@ -66,6 +74,18 @@ public class QemuStub {
     string j = string.Join(" ", args);
     if (j.Contains("--version")) { Console.WriteLine("QEMU emulator version 9.1.0 (EmberbirdOS-test-stub)"); return; }
     if (j.Contains("-device") && j.Contains("help")) {
+      // `<model>,help` asks for that model's PROPERTY list - the question the launcher
+      // must answer before trusting gfxstream-vulkan/hostmem/blob. Plain `-device help`
+      // lists device models.
+      foreach (var a in args) {
+        if (a.EndsWith(",help")) {
+          string model = a.Substring(0, a.Length - 5);
+          Console.WriteLine(model + " options:");
+          string p = Environment.GetEnvironmentVariable("STUB_PROPS");
+          if (!string.IsNullOrEmpty(p)) { foreach (var x in p.Split('|')) Console.WriteLine("  " + model + "." + x + "=<type>"); }
+          return;
+        }
+      }
       string d = Environment.GetEnvironmentVariable("STUB_DEVICES");
       if (!string.IsNullOrEmpty(d)) { foreach (var x in d.Split('|')) Console.WriteLine(x); }
       return;
@@ -88,7 +108,13 @@ public class QemuStub {
     # is always run as a child process and captured with 2>&1 - never dot-sourced.
     function Invoke-Launcher([string[]] $LauncherArgs) {
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher) + $LauncherArgs
-        return (& powershell @a 2>&1 | Out-String)
+        # A launcher that REFUSES to launch is a case under test, not a test failure:
+        # one case asserts the -Display none + GL-device refusal. Under Windows PowerShell
+        # 5.1 any native stderr while $ErrorActionPreference is Stop becomes a terminating
+        # NativeCommandError, which would abort the suite before the assertion is reached.
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { return (& powershell @a 2>&1 | Out-String) } finally { $ErrorActionPreference = $prevEap }
     }
     function Get-CmdLine([string] $Out) {
         $line = ($Out -split "`n" | Where-Object { $_ -match 'qemu-system-x86_64\.exe' -and $_ -match '-machine' } | Select-Object -First 1)
@@ -196,12 +222,21 @@ public class QemuStub {
     Set-Content -LiteralPath (Join-Path $dGpu 'guest.img') -Value 'X' -Encoding Ascii
     $gCode = Join-Path $dGpu 'OVMF_CODE_4M.fd'
     $gVars = Join-Path $dGpu 'OVMF_VARS_4M.fd'
-    function Get-GpuPick([string] $Devices) {
+    function Get-GpuCmd([string] $Devices, [string] $Props = 'gfxstream-vulkan|hostmem|blob', [string[]] $Extra = @()) {
         $env:STUB_DEVICES = $Devices
+        $env:STUB_PROPS   = $Props
         try {
-            $out = Invoke-Launcher @('-Image', (Join-Path $dGpu 'guest.img'), '-QemuPath', $dGpu, '-OvmfCode', $gCode, '-OvmfVars', $gVars, '-DryRun')
-        } finally { $env:STUB_DEVICES = $null }
-        $cmd = Get-CmdLine $out
+            $launchArgs = @('-Image', (Join-Path $dGpu 'guest.img'), '-QemuPath', $dGpu, '-OvmfCode', $gCode, '-OvmfVars', $gVars, '-DryRun') + $Extra
+            # Bind by name, NOT `@launchArgs`: splatting a variable array into a single
+            # [string[]] parameter passes only its first element, so every other argument
+            # (including the image path) is silently dropped and the launcher fails at
+            # "-Image". Literal argument lists bind correctly; variables do not.
+            $out = Invoke-Launcher -LauncherArgs $launchArgs
+        } finally { $env:STUB_DEVICES = $null; $env:STUB_PROPS = $null }
+        return (Get-CmdLine $out)
+    }
+    function Get-GpuPick([string] $Devices, [string] $Props = 'gfxstream-vulkan|hostmem|blob', [string[]] $Extra = @()) {
+        $cmd = Get-GpuCmd -Devices $Devices -Props $Props -Extra $Extra
         if ($cmd -match '-vga none -device ("[^"]+"|\S+)') { return ($Matches[1].Trim('"')) }
         return '(none)'
     }
@@ -213,6 +248,47 @@ public class QemuStub {
     Assert 'only gpu-gl -> virtio-gpu-gl-pci' ($g3 -eq 'virtio-gpu-gl-pci') "picked=$g3"
     $g4 = Get-GpuPick 'virtio-gpu-pci'
     Assert 'none accelerated -> software virtio-gpu-pci' ($g4 -eq 'virtio-gpu-pci') "picked=$g4"
+
+    # Device PRESENCE and property ACCEPTANCE are different questions. `-device help`
+    # lists the model; `-device <model>,help` lists what it actually implements. A build
+    # can ship virtio-gpu-rutabaga without the gfxstream capset, and a property it does
+    # not implement aborts the launch after the whole command line is assembled - so these
+    # cases pin down that selection reads the property list, not just the model list.
+    $g5 = Get-GpuPick 'virtio-gpu-rutabaga' 'gfxstream-vulkan|hostmem|blob'
+    Assert 'rutabaga: every property accepted -> full string' ($g5 -eq 'virtio-gpu-rutabaga,gfxstream-vulkan=on,hostmem=256M,blob=true') "picked=$g5"
+    $g6 = Get-GpuPick 'virtio-gpu-rutabaga' 'gfxstream-vulkan|hostmem'
+    Assert 'rutabaga: blob unimplemented -> omitted, not fatal' ($g6 -eq 'virtio-gpu-rutabaga,gfxstream-vulkan=on,hostmem=256M') "picked=$g6"
+    $g7 = Get-GpuPick 'virtio-gpu-rutabaga|virtio-vga-gl' 'hostmem|blob'
+    Assert 'rutabaga: no gfxstream-vulkan -> virgl fallback' ($g7 -eq 'virtio-vga-gl') "picked=$g7"
+    $g8 = Get-GpuPick -Devices 'virtio-vga-gl|virtio-gpu-gl-pci|virtio-gpu-pci' -Extra @('-HostGl', 'off')
+    Assert '-HostGl off -> software, GL rungs skipped' ($g8 -eq 'virtio-gpu-pci') "picked=$g8"
+
+    # ======================================================================
+    Section 'QEMU argument correctness (clock, durability, GL, MMIO)'
+    $c2 = Get-GpuCmd -Devices 'virtio-vga-gl|virtio-gpu-gl-pci|virtio-gpu-pci'
+    # Values containing a comma are printed quoted ("gtk,gl=on"), so every pattern here
+    # has to tolerate an optional quote between the flag and its value.
+    Assert 'GL device -> -display gtk,gl=on' ($c2 -match '-display\s+"?gtk,gl=on') 'gl requested'
+    $c4 = Get-GpuCmd -Devices 'virtio-gpu-pci'
+    Assert 'software device -> no gl=on on the display' ($c4 -notmatch 'gl=on') 'display plain'
+    # Android reads the RTC as UTC and applies the timezone itself; localtime is the
+    # Windows-guest convention and boots with a clock offset on any non-UTC host.
+    Assert 'RTC is UTC, not localtime' (($c4 -match '-rtc\s+"?base=utc') -and ($c4 -notmatch 'base=localtime')) 'rtc=utc'
+    # writeback lets a guest fsync return before the host persists, so a host crash can
+    # corrupt the one disk the user cannot rebuild: the Android profile.
+    Assert 'userdata disk is durable (no writeback)' (($c4 -match 'if=virtio,format=qcow2,cache=writethrough') -and ($c4 -notmatch 'cache=writeback')) 'writethrough'
+    $cSsd = Get-GpuCmd -Devices 'virtio-gpu-rutabaga' -Extra @('-WhpxSsdOff')
+    Assert '-WhpxSsdOff -> -accel whpx,ssd=off, one accel only' (($cSsd -match '-machine\s+q35(\s|$)') -and ($cSsd -match '-accel\s+"?whpx,ssd=off') -and ($cSsd -notmatch 'accel=whpx')) 'ssd lever opt-in'
+    $cDef = Get-GpuCmd -Devices 'virtio-gpu-rutabaga'
+    Assert 'default keeps -machine q35,accel=whpx' (($cDef -match 'accel=whpx') -and ($cDef -notmatch 'ssd=off')) 'unchanged default'
+    # A GL device without a GL-capable display cannot start; refuse it at assembly time
+    # rather than printing a command line that dies on launch.
+    $env:STUB_DEVICES = 'virtio-vga-gl'
+    $env:STUB_PROPS = $null
+    try {
+        $o10 = Invoke-Launcher @('-Image', (Join-Path $dGpu 'guest.img'), '-QemuPath', $dGpu, '-OvmfCode', $gCode, '-OvmfVars', $gVars, '-DryRun', '-Display', 'none')
+    } finally { $env:STUB_DEVICES = $null }
+    Assert 'GL device + -Display none refused before launch' ((-not ($o10 -match '-machine q35')) -and ($o10 -match 'cannot host a GL device')) 'refused with a fix in the message'
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

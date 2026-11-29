@@ -52,19 +52,32 @@ adb connect 127.0.0.1:58526
 | `-OvmfCode` / `-OvmfVars` | auto | UEFI firmware code / writable NVRAM template. |
 | `-AdbPort <port>` | `58526` | Host loopback port forwarded to guest `adbd:5555` (WSA's historic port). |
 | `-Gpu <mode>` | `gfxstream` | `gfxstream` (auto-fallback), `virgl`, or `none`. |
-| `-Display <mode>` | `gtk` | `gtk`, `sdl`, or `none` (headless + serial monitor). |
+| `-HostGl <mode>` | `auto` | `on` forces the virgl rungs, `off` never asks for host GL. Use `off` when your QEMU build lists `virtio-*-gl` but cannot create a GL context (QEMU-for-Windows ships with OpenGL disabled, so that failure appears at startup, not at selection). |
+| `-Display <mode>` | `gtk` | `gtk`, `sdl`, or `none` (headless + serial monitor). `none` is refused with a GL device, which cannot render without a GL display. |
+| `-WhpxSsdOff` | off | Emit `-accel whpx,ssd=off`: QEMU documents it as a significant large-MMIO speedup that weakens a security mitigation. Opt-in; useful for virtio-gpu doorbell throughput. |
 | `-NoAccel` | off | Boot with TCG software emulation instead of WHPX — very slow, debugging only. |
 | `-DryRun` | off | Print the assembled QEMU command and exit; launch nothing. |
 
+Note the clock and the profile disk, because both are silent failure modes: the launcher
+passes `-rtc base=utc` (Android reads the RTC as UTC and applies the timezone itself;
+`localtime` boots with an offset on any non-UTC host) and `cache=writethrough` on the
+userdata disk (with `writeback`, a guest `fsync` can return before the host persists, so
+a host crash or power loss corrupts the one disk a user cannot rebuild).
+
 ## GPU device selection
 
-The target graphics path is `virtio-gpu-rutabaga` with `gfxstream-vulkan=on` (guest gfxstream ICD → host GPU), matching WSA / Google Play Games. Many stock QEMU-for-Windows builds don't yet ship `virtio-gpu-rutabaga`, so with `-Gpu gfxstream` the launcher **probes `qemu -device help`** and gracefully falls back:
+The target graphics path is `virtio-gpu-rutabaga` with `gfxstream-vulkan=on` (guest gfxstream ICD → host GPU), matching WSA / Google Play Games. Two probes decide it, because they answer different questions:
+
+1. `qemu -device help` — which device **models** this build contains.
+2. `qemu -device virtio-gpu-rutabaga,help` — which **properties** that model actually implements.
+
+A model can exist without the `gfxstream-vulkan` capset, and a property the build lacks aborts the launch with `Property ... not found` only after the whole command line has been assembled and QEMU has started. So with `-Gpu gfxstream` the launcher probes both, treats `gfxstream-vulkan` as non-negotiable, adds `hostmem`/`blob` only where they are accepted, and gracefully falls back:
 
 ```
 virtio-gpu-rutabaga (gfxstream)  →  virtio-vga-gl / virtio-gpu-gl (virgl)  →  virtio-gpu (software)
 ```
 
-`-Check` prints exactly which of these your QEMU build supports. To get the full gfxstream path you may need a QEMU build with rutabaga/gfxstream enabled (tracked as [`PLAN.md` §12 Q1](../../PLAN.md#12-open-questions-to-resolve-during-build)); virgl/GL is a working interim.
+`-Check` prints which of these your QEMU build supports, which rutabaga properties it accepts, and whether host GL was disabled by `-HostGl off` — that report is the `GRFX-GATE-01` evidence ([`docs/M3-GRAPHICS-GATE.md`](../../docs/M3-GRAPHICS-GATE.md)). The full gfxstream path needs a QEMU build with rutabaga/gfxstream enabled; virgl/GL is a working interim, and the 2D-correct software path is what M3a closes on.
 
 ## Anti-cheat note
 

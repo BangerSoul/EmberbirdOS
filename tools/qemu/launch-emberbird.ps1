@@ -37,7 +37,14 @@
 .PARAMETER OvmfVars     Path to a writable OVMF_VARS.fd (per-VM NVRAM; auto-copied).
 .PARAMETER AdbPort      Host loopback port forwarded to guest adbd:5555 (default 58526, WSA's port).
 .PARAMETER Gpu          'gfxstream' (default, auto-fallback), 'virgl', or 'none'.
+.PARAMETER HostGl       'auto' (default) trusts the QEMU build's device list; 'on' forces the
+                        GL/virgl rungs; 'off' never asks for host GL and stays on software
+                        virtio-gpu. Use 'off' when the build advertises virtio-*-gl but the
+                        host cannot create a GL context (QEMU-for-Windows ships with OpenGL
+                        disabled, so a GL device there fails at startup, not at selection).
 .PARAMETER Display      'gtk' (default), 'sdl', or 'none' (headless).
+.PARAMETER WhpxSsdOff   Pass `-accel whpx,ssd=off`: QEMU documents this as a significant
+                        large-MMIO speedup at the cost of security mitigations. Opt-in.
 .PARAMETER NoAccel      Boot with TCG (software) instead of WHPX - very slow; debugging only.
 .PARAMETER DryRun       Print the assembled QEMU command line and exit; launch nothing.
 
@@ -84,8 +91,13 @@ param(
     [ValidateSet('gfxstream', 'virgl', 'none')]
     [string] $Gpu = 'gfxstream',
 
+    [ValidateSet('auto', 'on', 'off')]
+    [string] $HostGl = 'auto',
+
     [ValidateSet('gtk', 'sdl', 'none')]
     [string] $Display = 'gtk',
+
+    [switch] $WhpxSsdOff,
 
     [switch] $NoAccel,
 
@@ -258,27 +270,72 @@ function Get-QemuDeviceList {
     return $script:DeviceList
 }
 function Test-QemuDevice([string] $Name) { return (Get-QemuDeviceList) -match [regex]::Escape($Name) }
+
+# A device being LISTED is not the same as it ACCEPTING our properties. `-device
+# <model>,help` prints that model's property list (`<model>.<prop>=<type>`) and exits,
+# so it answers the second question at the cost of one QEMU invocation. Without it, a
+# property the build does not implement aborts the launch with "Property ... not found"
+# only once QEMU has parsed the whole command line - which is how a graphics gate ends
+# up decided by a runtime error on the owner's machine instead of by a check.
+function Get-QemuDeviceProps {
+    param([string] $Model)
+    if ($script:DeviceProps.ContainsKey($Model)) { return $script:DeviceProps[$Model] }
+    $text = ''
+    try { $text = (& $script:QemuExe -device "$Model,help" 2>&1) -join "`n" } catch { $text = '' }
+    $script:DeviceProps[$Model] = $text
+    return $text
+}
+function Test-QemuDeviceProp {
+    param([string] $Model, [string] $Prop)
+    return (Get-QemuDeviceProps $Model) -match ('(?m)^\s*' + [regex]::Escape($Model) + '\.' + [regex]::Escape($Prop) + '\s*=')
+}
+
+# gfxstream-vulkan=on is the whole point of the rutabaga rung: without it the device
+# exposes no Android-renderable capset, so its absence is a FALLBACK, not a downgrade.
+# hostmem/blob only tune the transport, so they are requested only where the build
+# implements them. Returns $null when this build cannot serve gfxstream at all.
+function Get-RutabagaDeviceString {
+    if (-not (Test-QemuDeviceProp 'virtio-gpu-rutabaga' 'gfxstream-vulkan')) { return $null }
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $parts.Add('virtio-gpu-rutabaga')
+    $parts.Add('gfxstream-vulkan=on')
+    if (Test-QemuDeviceProp 'virtio-gpu-rutabaga' 'hostmem') { $parts.Add('hostmem=256M') }
+    if (Test-QemuDeviceProp 'virtio-gpu-rutabaga' 'blob')     { $parts.Add('blob=true') }
+    return ($parts -join ',')
+}
+
+# -HostGl off exists because a build can advertise the virtio-*-gl models and still fail
+# to create a GL context on this host (QEMU-for-Windows ships with OpenGL disabled, per
+# qemu-project/qemu#564). The device list cannot tell those two cases apart, and the
+# failure lands after launch, so the user needs a switch that says so up front.
+function Test-HostGlAllowed { return ($HostGl -ne 'off') }
+
 # Choose the GPU device string based on -Gpu and what this QEMU build supports.
 # Preference for 'gfxstream': rutabaga(gfxstream) > virtio-vga-gl > virtio-gpu-gl > virtio-gpu.
 function Select-GpuDevice {
     param([string] $Mode)
+    $glOk = Test-HostGlAllowed
     switch ($Mode) {
         'none' { return @{ Device = 'virtio-gpu-pci'; Gl = $false; Note = 'no host GL (virtio-gpu, unaccelerated)' } }
         'virgl' {
-            if (Test-QemuDevice 'virtio-vga-gl')  { return @{ Device = 'virtio-vga-gl';  Gl = $true; Note = 'virgl (virtio-vga-gl)' } }
-            if (Test-QemuDevice 'virtio-gpu-gl-pci') { return @{ Device = 'virtio-gpu-gl-pci'; Gl = $true; Note = 'virgl (virtio-gpu-gl)' } }
+            if (-not $glOk) { Write-Warn '-HostGl off: not requesting virgl; using software virtio-gpu.' }
+            if ($glOk -and (Test-QemuDevice 'virtio-vga-gl'))  { return @{ Device = 'virtio-vga-gl';  Gl = $true; Note = 'virgl (virtio-vga-gl)' } }
+            if ($glOk -and (Test-QemuDevice 'virtio-gpu-gl-pci')) { return @{ Device = 'virtio-gpu-gl-pci'; Gl = $true; Note = 'virgl (virtio-gpu-gl)' } }
         }
         default { # gfxstream, with graceful fallback
             if (Test-QemuDevice 'virtio-gpu-rutabaga') {
-                return @{ Device = 'virtio-gpu-rutabaga,gfxstream-vulkan=on,hostmem=256M,blob=true'; Gl = $false;
-                          Note = 'gfxstream via virtio-gpu-rutabaga (target config)' }
+                $rutabaga = Get-RutabagaDeviceString
+                if ($rutabaga) { return @{ Device = $rutabaga; Gl = $false; Note = "gfxstream via $rutabaga" } }
+                Write-Warn 'virtio-gpu-rutabaga is present but this build does not accept gfxstream-vulkan; it cannot render for Android.'
+            } else {
+                Write-Warn 'This QEMU build lacks virtio-gpu-rutabaga (gfxstream); falling back to virgl/GL.'
             }
-            Write-Warn "This QEMU build lacks virtio-gpu-rutabaga (gfxstream); falling back to virgl/GL."
-            if (Test-QemuDevice 'virtio-vga-gl')  { return @{ Device = 'virtio-vga-gl';  Gl = $true; Note = 'fallback: virtio-vga-gl (virgl)' } }
-            if (Test-QemuDevice 'virtio-gpu-gl-pci') { return @{ Device = 'virtio-gpu-gl-pci'; Gl = $true; Note = 'fallback: virtio-gpu-gl' } }
+            if (-not $glOk) { Write-Warn '-HostGl off: skipping the virgl rungs; using software virtio-gpu.' }
+            if ($glOk -and (Test-QemuDevice 'virtio-vga-gl'))  { return @{ Device = 'virtio-vga-gl';  Gl = $true; Note = 'fallback: virtio-vga-gl (virgl)' } }
+            if ($glOk -and (Test-QemuDevice 'virtio-gpu-gl-pci')) { return @{ Device = 'virtio-gpu-gl-pci'; Gl = $true; Note = 'fallback: virtio-gpu-gl' } }
         }
     }
-    Write-Warn "No accelerated GPU device available; using plain virtio-gpu (software)."
+    Write-Warn 'No accelerated GPU device available; using plain virtio-gpu (software).'
     return @{ Device = 'virtio-gpu-pci'; Gl = $false; Note = 'software (virtio-gpu)' }
 }
 
@@ -309,6 +366,8 @@ function Initialize-OvmfVars {
 }
 # --- readiness report ------------------------------------------------------
 function Invoke-ReadinessReport {
+    Write-Section 'EmberbirdOS launcher readiness'
+    Write-Info "launcher revision: $script:LauncherRev"
     Write-Section 'EmberbirdOS M0 - host readiness check'
 
     Write-Section 'QEMU'
@@ -338,6 +397,19 @@ function Invoke-ReadinessReport {
         foreach ($d in 'virtio-gpu-rutabaga','virtio-vga-gl','virtio-gpu-gl-pci','virtio-gpu-pci') {
             if (Test-QemuDevice $d) { Write-Ok "supported: $d" } else { Write-Info "absent:    $d" }
         }
+        # GRFX-GATE-01 evidence: a rutabaga device that does not accept gfxstream-vulkan
+        # cannot serve Android, and a GL device on a build without OpenGL will fail only
+        # after launch. Report both, so the gate is decided here and not mid-boot.
+        if (Test-QemuDevice 'virtio-gpu-rutabaga') {
+            foreach ($p in 'gfxstream-vulkan','hostmem','blob') {
+                if (Test-QemuDeviceProp 'virtio-gpu-rutabaga' $p) { Write-Ok "rutabaga property accepted: $p" }
+                else { Write-Warn "rutabaga property NOT accepted: $p" }
+            }
+            if (-not (Test-QemuDeviceProp 'virtio-gpu-rutabaga' 'gfxstream-vulkan')) {
+                Write-Warn 'This build cannot run gfxstream: virtio-gpu-rutabaga lacks the gfxstream-vulkan capset.'
+            }
+        }
+        if ($HostGl -eq 'off') { Write-Info 'Host GL disabled by -HostGl off: the virgl rungs are skipped.' }
     }
 
     Write-Section 'WSL2 coexistence'
@@ -356,6 +428,11 @@ function Invoke-ReadinessReport {
 $script:QemuExe    = Resolve-QemuExe 'qemu-system-x86_64.exe'
 $script:QemuImgExe = Resolve-QemuExe 'qemu-img.exe'
 $script:DeviceList = $null
+$script:DeviceProps = @{}
+# Frozen-revision stamp. M2 boots with this launcher and its evidence must name which
+# revision produced it: revision m0-r1 carries the audit fixes (RTC=utc, durable userdata
+# cache, property-probed GPU selection, -HostGl, -WhpxSsdOff). Bump it with every change.
+$script:LauncherRev = 'm0-r1'
 
 # Resolve firmware (code is read-only; vars is a writable template we copy per-VM).
 $script:OvmfCodeResolved = $null
@@ -408,12 +485,24 @@ $gpuDev     = Select-GpuDevice -Mode $Gpu
 # is a QEMU-documented debug-only option; hardcoding it contradicted PLAN.md section 6.1's
 # launch shape. TCG is the software fallback for -NoAccel (debugging only, very slow).
 $accel      = if ($NoAccel) { 'tcg' } else { 'whpx' }
+# -accel whpx,ssd=off is the documented large-MMIO lever (QEMU's WHPX page: "a significant
+# MMIO performance increase at the detriment of security mitigations"), and virtio-gpu
+# doorbells are exactly that access pattern. It stays opt-in because it trades a mitigation
+# away - and because `-machine accel=` cannot carry accel options, the option form needs its
+# own -accel, so the two shapes are built here instead of inline.
+$accelArgs  = [string[]]@()
+if (-not $NoAccel -and $WhpxSsdOff) { $accelArgs = @('-accel', 'whpx,ssd=off') }
+if ($accelArgs.Count) { $accel = 'whpx,ssd=off' }
 $isIso      = ([System.IO.Path]::GetExtension($imagePath)).ToLowerInvariant() -eq '.iso'
 
 $qargs = [System.Collections.Generic.List[string]]::new()
 $qargs.AddRange([string[]]@(
     '-name', 'EmberbirdOS',
-    '-machine', "q35,accel=$accel",
+    # accel= only while no separate -accel is present; QEMU rejects two accelerators.
+    '-machine', $(if ($accelArgs.Count) { 'q35' } else { "q35,accel=$accel" })
+))
+if ($accelArgs.Count) { $qargs.AddRange([string[]]$accelArgs) }
+$qargs.AddRange([string[]]@(
     '-cpu', $Cpu,
     '-smp', "cores=$Cores",
     '-m', $Memory,
@@ -427,10 +516,17 @@ $qargs.AddRange([string[]]@(
     '-device', $gpuDev.Device,
     '-device', 'virtio-net-pci,netdev=net0',
     '-netdev', "user,id=net0,hostfwd=tcp:127.0.0.1:$AdbPort-:5555",
-    '-drive', "file=$dataPath,if=virtio,format=qcow2,cache=writeback",
+    # cache=writethrough, not writeback: this is the persistent Android profile. Under
+    # writeback a guest fsync returns before the host has persisted the data, so a host
+    # crash or power loss silently corrupts userdata - the one disk a user cannot rebuild.
+    # writethrough costs write throughput, which is the correct trade for durability here.
+    '-drive', "file=$dataPath,if=virtio,format=qcow2,cache=writethrough",
     '-device', 'virtio-tablet-pci',
     '-device', 'virtio-keyboard-pci',
-    '-rtc', 'base=localtime',
+    # base=utc, not localtime: Android reads the RTC as UTC and applies the timezone
+    # itself. localtime is the Windows-guest convention and boots the guest with a clock
+    # offset on every non-UTC host - which breaks TLS, logins and scheduled work.
+    '-rtc', 'base=utc',
     '-usb'
 ))
 if ($isIso) { $qargs.AddRange([string[]]@('-cdrom', $imagePath, '-boot', 'd')) }
@@ -451,19 +547,26 @@ else {
     }
     $qargs.AddRange([string[]]@('-drive', "file=$imagePath,if=virtio,format=$imgFmt"))
 }
-if ($Display -eq 'none') { $qargs.AddRange([string[]]@('-display', 'none', '-serial', 'mon:stdio')) }
+if ($Display -eq 'none') {
+    # A GL device has no context to render into without a GL-capable display, and QEMU
+    # fails at startup rather than degrading. Refuse the combination instead of printing
+    # a command line that cannot boot.
+    if ($gpuDev.Gl) { throw "-Display none cannot host a GL device ($($gpuDev.Device)). Use '-Gpu none', or '-HostGl off' to force software virtio-gpu." }
+    $qargs.AddRange([string[]]@('-display', 'none', '-serial', 'mon:stdio'))
+}
 else {
     $disp = $Display; if ($gpuDev.Gl) { $disp = "$Display,gl=on" }
     $qargs.AddRange([string[]]@('-display', $disp))
 }
 # --- summary + launch ------------------------------------------------------
 Write-Section 'EmberbirdOS - launch configuration'
+Write-Info "Launcher    : $script:LauncherRev"
 Write-Info "QEMU        : $script:QemuExe"
 Write-Info "Guest image : $imagePath$(if ($isIso) { ' (ISO, boot from CD)' })"
 Write-Info "Accel       : $accel$(if ($NoAccel) { '  (software - expect very low fps)' })"
 Write-Info "vCPU / RAM  : $Cores cores / $Memory   CPU model: $Cpu"
 Write-Info "GPU         : $($gpuDev.Note)"
-Write-Info "Userdata    : $dataPath"
+Write-Info "Userdata    : $dataPath  (cache=writethrough: durable across a host crash)"
 Write-Info "UEFI NVRAM  : $varsPath"
 Write-Info "ADB         : host 127.0.0.1:$AdbPort  ->  guest :5555   (adb connect 127.0.0.1:$AdbPort)"
 if (-not $NoAccel) {
