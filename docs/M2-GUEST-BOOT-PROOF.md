@@ -69,8 +69,23 @@ Build the `arcadia-x86` target from the locked manifest, **or** acquire the pinn
 
 ### 4.4 Capture usable-UI + ADB evidence
 
-- Screenshot/console at the Android launcher/home → **X4**.
-- `adb connect 127.0.0.1:58526; adb devices; adb shell getprop sys.boot_completed; adb shell getprop ro.build.version.release; adb shell getprop ro.build.version.sdk` → **X4/X5**.
+One command does the whole of X3–X5 and writes the artifacts, hashed, with the revision it was captured under:
+
+```powershell
+.\tools\qemu\capture-boot-evidence.ps1 -Image <path> -Check   # preflight only: adb + image + revision, nothing booted
+.\tools\qemu\capture-boot-evidence.ps1 -Image <path>          # X3 launcher -Check + -DryRun, boot, X4/X5 probes, poweroff
+```
+
+It writes `x3-launcher-check.txt`, `x3-resolved-argv.txt`, `x4-serial.log`, `x4-getprop.txt`, `x4-home.png`, `x5-adb.txt` and `x3-x5-evidence.json` into `docs/evidence/M2/` (it refuses to overwrite an earlier run without `-Force`). The manifest records the launcher revision, the resolved argv, the image SHA-256, the **measured** `ro.build.version.release`/`sdk`, the `adb devices` state, the PNG's IHDR dimensions and its SHA-256.
+
+It fails closed. A revision other than `-ExpectRevision` (default `m0-r1`), a failed `-Check`, a boot that never reaches `sys.boot_completed == 1`, an `offline` adb device, a screencap that is not a PNG, or a release/sdk mismatch each exit non-zero **and** write a manifest with `result: "fail"` and the observed value — a failed capture is itself evidence and must not be deleted.
+
+What it deliberately does **not** do: decide that X3–X5 are satisfied. A green run produces the inputs for this document's §8 appendix; the appendix entry is still written by hand, from the recorded values.
+
+- Screenshot at the Android launcher/home → **X4**: `x4-home.png`.
+- `adb connect 127.0.0.1:58526` → `adb devices` → `getprop sys.boot_completed` / `ro.build.version.release` / `ro.build.version.sdk` → **X4/X5**: `x5-adb.txt`, `x4-getprop.txt`.
+
+`tools/qemu/tests/Test-CaptureEvidence.ps1` exercises every branch above (33 assertions) against stubbed `adb` and launcher — no QEMU, no guest — so a change to the capture cannot quietly turn a failure into a pass.
 
 ### 4.5 Failure & recovery evidence
 
@@ -82,7 +97,7 @@ Build the `arcadia-x86` target from the locked manifest, **or** acquire the pinn
 
 - `image/manifest/arcadia-x86.pinned.xml` — the per-project revision lock (**X1**) — complete, plus [`evidence/M2/x1-lock-reproducibility.txt`](evidence/M2/x1-lock-reproducibility.txt).
 - `docs/evidence/M2/x2-artifact-provenance.json` — the **X2** record emitted by the remote build ([`M2-CRAVE-BUILD.md`](M2-CRAVE-BUILD.md) §"What you should see").
-- `docs/evidence/M2/` — boot command + resolved argv, screenshots, `adb`/`getprop` transcripts, failure/recovery log, artifact hashes (**X2–X6**).
+- `docs/evidence/M2/` — boot command + resolved argv, screenshots, `adb`/`getprop` transcripts, failure/recovery log, artifact hashes (**X2–X6**). X3–X5 land here in one pass from `capture-boot-evidence.ps1` (§4.4), with `x3-x5-evidence.json` as the manifest that hashes each artifact and records the verdict.
 - An execution-time appendix appended to **this** file summarizing X1–X7 with observed values.
 
 ## 6. Explicit non-goals (deferred by design — not weakened)

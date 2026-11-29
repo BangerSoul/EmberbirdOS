@@ -79,6 +79,28 @@ virtio-gpu-rutabaga (gfxstream)  →  virtio-vga-gl / virtio-gpu-gl (virgl)  →
 
 `-Check` prints which of these your QEMU build supports, which rutabaga properties it accepts, and whether host GL was disabled by `-HostGl off` — that report is the `GRFX-GATE-01` evidence ([`docs/M3-GRAPHICS-GATE.md`](../../docs/M3-GRAPHICS-GATE.md)). The full gfxstream path needs a QEMU build with rutabaga/gfxstream enabled; virgl/GL is a working interim, and the 2D-correct software path is what M3a closes on.
 
+## Capturing the M2 boot evidence (X3–X5)
+
+`capture-boot-evidence.ps1` drives the launcher through the M2 proof and writes the artifacts
+into `docs/evidence/M2/` — the launcher's `-Check` and `-DryRun` output, the boot transcript, the
+`getprop` reads, a `screencap` PNG and an `adb devices` transcript, plus `x3-x5-evidence.json`
+with every file hashed and the revision it was captured under.
+
+```powershell
+.\capture-boot-evidence.ps1 -Image C:\images\bliss_arcadia-x86.iso -Check   # preflight, nothing booted
+.\capture-boot-evidence.ps1 -Image C:\images\bliss_arcadia-x86.iso          # full X3-X5 capture
+```
+
+It fails closed: a launcher revision other than `-ExpectRevision` (default `m0-r1`), a failed
+`-Check`, a boot that never reaches `sys.boot_completed == 1`, an `offline` device, a non-PNG
+screencap or a release/sdk mismatch each exit non-zero and write a manifest with `result: "fail"`
+and the observed value. Existing evidence needs `-Force` to be replaced. Exit codes: `0` pass,
+`1` evidence failure, `2` precondition (missing image/adb, evidence present, bad arguments).
+
+The launcher itself is untouched (M0 freeze). `tests/Test-CaptureEvidence.ps1` covers the
+capture end to end with a stubbed `adb` and launcher, so the failure paths are regression-tested
+without a host or a guest.
+
 ## Anti-cheat note
 
 Enabling WHPX makes Windows itself run atop the Microsoft hypervisor. Some kernel-level anti-cheat (Vanguard, EAC/BE in strict mode) may refuse to launch while a hypervisor is present. To fully disable it for gaming:
