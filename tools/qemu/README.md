@@ -101,6 +101,35 @@ The launcher itself is untouched (M0 freeze). `tests/Test-CaptureEvidence.ps1` c
 capture end to end with a stubbed `adb` and launcher, so the failure paths are regression-tested
 without a host or a guest.
 
+## Capturing the M3a graphics evidence (A1-A5)
+
+`capture-graphics-evidence.ps1` attaches to an already booted guest (it never starts or stops a
+VM) and writes A1-A5 of [`docs/M3-GRAPHICS-GATE.md`](../../docs/M3-GRAPHICS-GATE.md) into
+`docs/evidence/M3a/`: the boot transcript (`logcat -b all -d`) and properties, the
+`dumpsys SurfaceFlinger` dump and home screencap, the layer inventory, a 10-second
+`screenrecord` MP4 and still of the two freeform windows, the raw `--latency` sample the fps is
+computed from, the soak logcat and the host per-core CPU, plus `a1-a5-evidence.json` with every
+file hashed.
+
+```powershell
+.\capture-graphics-evidence.ps1 127.0.0.1:58526 -Check                       # preflight, writes nothing
+.\capture-graphics-evidence.ps1 127.0.0.1:58526 -App com.example.app         # full A1-A5 capture
+.\capture-graphics-evidence.ps1 127.0.0.1:58526 -Layer "SurfaceView[...]#0"  # measure a named layer
+```
+
+It fails closed: a GLES vendor other than `-ExpectGlesVendor` (default `Mesa`), fewer than two
+distinct app layers, a latency sample that is non-monotonic, has fewer than `-MinFrames` (30)
+frames or measures below `-MinFps` (55) fps, a screencap that is not a PNG at the expected
+resolution, an `EGL_BAD_*`/gralloc line or an adb drop during the `-SoakMinutes` (10) soak, and a
+host CPU sample that cannot be taken each exit 1 with the measured value recorded. Existing
+evidence needs `-Force`. Exit codes: `0` pass, `1` evidence failure, `2` precondition.
+
+`tests/Test-CaptureGraphics.ps1` drives every failure branch with a stub adb: a synthetic 30 fps
+latency series must be recorded as 30 and rejected, and a substituted screenshot cannot satisfy
+the gate because the PNG is compared byte for byte. The suite carries two stubs, a bash one for
+Linux and a PowerShell one for Windows, so a parity section runs the PowerShell stub on any
+platform and the static checks fail if only one of them answers a bare `getprop`.
+
 ## Anti-cheat note
 
 Enabling WHPX makes Windows itself run atop the Microsoft hypervisor. Some kernel-level anti-cheat (Vanguard, EAC/BE in strict mode) may refuse to launch while a hypervisor is present. To fully disable it for gaming:

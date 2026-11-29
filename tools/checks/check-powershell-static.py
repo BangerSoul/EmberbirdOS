@@ -47,6 +47,8 @@ PROVISIONER = os.path.join(REPO, "tools", "qemu", "provision-host.ps1")
 LAUNCHER_SUITE = os.path.join(REPO, "tools", "qemu", "tests", "Test-Launcher.ps1")
 CAPTURE = os.path.join(REPO, "tools", "qemu", "capture-boot-evidence.ps1")
 CAPTURE_SUITE = os.path.join(REPO, "tools", "qemu", "tests", "Test-CaptureEvidence.ps1")
+GRAPHICS = os.path.join(REPO, "tools", "qemu", "capture-graphics-evidence.ps1")
+GRAPHICS_SUITE = os.path.join(REPO, "tools", "qemu", "tests", "Test-CaptureGraphics.ps1")
 
 PS_FILES = (
     ("launch-emberbird.ps1", LAUNCHER),
@@ -54,6 +56,8 @@ PS_FILES = (
     ("Test-Launcher.ps1", LAUNCHER_SUITE),
     ("capture-boot-evidence.ps1", CAPTURE),
     ("Test-CaptureEvidence.ps1", CAPTURE_SUITE),
+    ("capture-graphics-evidence.ps1", GRAPHICS),
+    ("Test-CaptureGraphics.ps1", GRAPHICS_SUITE),
 )
 
 #: Symbols deleted during earlier refactoring of the launcher. The Windows suite
@@ -547,6 +551,161 @@ def test_capture_evidence_invariants() -> None:
     )
 
 
+def test_capture_graphics_invariants() -> None:
+    print("== capture-graphics-evidence: M3a gates ==")
+    src = read(GRAPHICS)
+    suite = read(GRAPHICS_SUITE)
+
+    # A3's number is the frame timestamps: (frames - 1) over the span between the
+    # first and last present time. A refresh-period read or a typed-in constant is
+    # exactly the evidence M3a rules out.
+    check(
+        "A3 derives fps from the sample's own timestamps",
+        "$spanNs = $last - $first" in src
+        and "($valid.Count - 1) * 1000000000.0" in src,
+        "the fps is no longer computed from the measured frame timestamps",
+    )
+    check(
+        "A3 rejects the INT64_MAX padding rows",
+        "$max = [int64]::MaxValue" in src and "$actual -eq $max" in src,
+        "unused latency rows would be counted as frames",
+    )
+    check(
+        "A3 rejects a non-monotonic series",
+        "$actual -lt $last" in src and "$nonMonotonic" in src,
+        "a shuffled sample could still be reported as a frame rate",
+    )
+    # A frame-starved sample is not a slow one: the minimum frame count is its own
+    # check, so an idle screen cannot pass by dividing a tiny span.
+    check(
+        "A3 gates on the frame count as well as the fps",
+        "$stats.Frames -lt $MinFrames" in src and "$stats.Fps -lt $MinFps" in src,
+        "a short sample would be compared as if it were a scroll",
+    )
+    # The gate defaults are M3a's numbers, and they are parameters.
+    check(
+        "the gate defaults are M3a's numbers",
+        "$MinFps = 55" in src and "$ExpectWidth = 1920" in src
+        and "$ExpectHeight = 1080" in src and "$MinFreeformWindows = 2" in src,
+        "a gate default drifted away from docs/M3-GRAPHICS-GATE.md",
+    )
+    # A1 has to identify the rendering path: guest mesa on virtio-gpu, not a
+    # software rasterizer that would still produce a screenshot.
+    check(
+        "A1 checks the GLES vendor, not just a picture",
+        "$ExpectGlesVendor = 'Mesa'" in src and "the GLES vendor is" in src,
+        "a SwiftShader or host-GL guest could satisfy A1",
+    )
+    # A4 is the soak transcript itself; the two conditions M3a names are checked.
+    check(
+        "A4 checks EGL_BAD_* and gralloc failures",
+        "EGL_BAD_[A-Z_]+" in src and "(?i)gralloc" in src,
+        "the soak no longer looks for the rendering errors it gates on",
+    )
+    check(
+        "A4 counts device drops during the soak",
+        "left adb" in src and "$drops" in src,
+        "a guest that leaves adb mid-soak could still pass A4",
+    )
+    # A2's proof is a recording and A1's is a boot transcript; without them the
+    # gate degrades to a still image and a property dump.
+    check(
+        "A2 keeps a recording, validated as MP4",
+        "screenrecord" in src and "ftyp" in src and "a2-windows.mp4" in src,
+        "A2 could pass on a still image alone",
+    )
+    check(
+        "A1 keeps the boot transcript",
+        "'logcat', '-b', 'all', '-d'" in src,
+        "A1 lost its boot log artifact",
+    )
+    # A5 is host-side and must be sampled while the swipes run, or "under scroll"
+    # is an idle number with a label.
+    check(
+        "A5 samples the host while the scroll burst runs",
+        "-DuringSample $scrollSample" in src,
+        "the scroll CPU sample no longer coincides with the swipes",
+    )
+    # Evidence is not silently replaced, and precondition failures write nothing.
+    check(
+        "existing evidence needs -Force",
+        "if (-not $Force" in src and "refusing to overwrite" in src,
+        "a re-run can overwrite the evidence of an earlier gate attempt",
+    )
+    check(
+        "preconditions exit 2 and gate failures exit 1",
+        "exit 2" in src and "exit 1" in src,
+        "the exit contract changed",
+    )
+    # -Check is a read-only preflight: the evidence directory is created after it
+    # returns, so a preflight cannot leave anything behind.
+    check_at = src.find("if ($Check)")
+    mkdir_at = src.find("New-Item -ItemType Directory -Path $EvidenceDir")
+    check(
+        "-Check writes nothing, not even a directory",
+        0 < check_at < mkdir_at,
+        "the preflight runs after the evidence directory is created",
+    )
+    # The screenshot is bytes, and the IHDR is decoded by multiplication: a [byte]
+    # shifted left wraps at 8 bits, so 1080 would read as 192.
+    code = "\n".join(l for l in src.split("\n") if not l.lstrip().startswith("#"))
+    check(
+        "the screencap is copied as bytes",
+        "BaseStream.CopyTo" in code,
+        "the screenshot no longer bypasses text decoding",
+    )
+    check(
+        "PNG dimensions come from the IHDR, with no byte-typed shift",
+        "[int] $bytes[16] * 16777216" in code and "[int] $bytes[18] * 256" in code
+        and "[int] $bytes[19]" in code and "-shl" not in code,
+        "the screenshot dimensions are not parsed from the captured bytes",
+    )
+    # Fail closed: the only PASS banner sits behind the failure count.
+    banner = src.find("RESULT: PASS")
+    guard = src.rfind("if ($script:Failures -gt 0)", 0, banner)
+    check(
+        "the PASS banner is behind the failure count",
+        banner > 0 and guard > 0 and src.find("RESULT: FAIL") < banner,
+        "a PASS can be printed while findings exist",
+    )
+    # The suite has to drive every fail-closed branch it claims to protect.
+    for state in ("lowfps", "nonmono", "fewframes", "onewindow",
+                  "dirtylogcat", "badpng", "swiftshader", "drop", "norecording"):
+        check(
+            "the suite exercises the %s failure" % state,
+            ("'%s'" % state) in suite,
+            "a fail-closed branch lost its regression case",
+        )
+    check(
+        "the suite proves the measured fps, not a constant",
+        "~30" in suite and "the fps comes from the latency timestamps" in suite,
+        "the suite no longer distinguishes a measured 30 fps from a hardcoded 60",
+    )
+    check(
+        "the suite proves the screenshot is the guest's own bytes",
+        "byte-identical" in suite and "Get-FileSha" in suite,
+        "a substituted screenshot could satisfy the gate",
+    )
+    # The suite drives the bash stub on Linux and the PowerShell stub on Windows,
+    # so a branch added to one and not the other is green here and red on the
+    # windows job. That is exactly how the missing bare-getprop branch shipped:
+    # the capture reads every property in one `getprop`, the PowerShell stub
+    # answered exit 0 with no output, and all of the Windows cases failed on
+    # "the property service is not answering".
+    check(
+        "both adb stubs answer a bare getprop",
+        "[ ${#cmd[@]} -eq 1 ]" in suite
+        and "(if ($state -eq 'noboot') { '0' } else { '1' })" in suite,
+        "one stub answers a bare getprop and the other returns nothing",
+    )
+    check(
+        "the suite runs the PowerShell stub itself, on any platform",
+        "-File $stubAdbPs" in suite
+        and "PowerShell stub answers the capture like the bash stub" in suite,
+        "PowerShell-only stub drift can only fail on the Windows job again",
+    )
+
+
 def main() -> int:
     print("EmberbirdOS - PowerShell static checks (no PowerShell runtime required)")
     print()
@@ -558,6 +717,7 @@ def main() -> int:
     test_launcher_qemu_arguments()
     test_provisioner_extraction()
     test_capture_evidence_invariants()
+    test_capture_graphics_invariants()
 
     print()
     print("== summary ==")

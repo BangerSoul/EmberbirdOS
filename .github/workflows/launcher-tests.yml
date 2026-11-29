@@ -64,6 +64,15 @@ jobs:
           git status --porcelain | ForEach-Object { throw "capture suite dirtied the tree: $_" }
           Write-Host 'capture suite left the tree clean'
 
+      # The M3a capture is the next gate's evidence tool, with the same contract: the
+      # stub adb answers every state the gate must reject, and the suite proves a
+      # 30 fps latency series is recorded as 30 and fails rather than reported as 60.
+      - name: Run the M3a graphics suite (Windows PowerShell 5.1, stubbed adb)
+        shell: powershell
+        run: |
+          .\tools\qemu\tests\Test-CaptureGraphics.ps1
+          if ($LASTEXITCODE -ne 0) { throw "graphics suite failed with exit code $LASTEXITCODE" }
+
   provisioner:
     name: host provisioner parses
     runs-on: windows-latest
