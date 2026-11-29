@@ -63,3 +63,20 @@ WHAT REMAINS AVAILABLE FOR X2
   c) Unrelated to X2's artifact, but it unblocks X3 independently: provisioning QEMU +
      OVMF on this host allows the frozen launcher's -DryRun to resolve and capture the
      exact boot argv. That needs no guest image and is available immediately.
+
+RE-CHECK (2026-11-29 UTC) - the point-in-time condition is unchanged
+  https://blissos.org/ was read first-party again (66 days after the check above).
+  Page body, verbatim:
+    "Bliss OS is still under development.
+     Public images are paused. The source is not. New installer, kernels, and trees
+     are landing."
+  No download link, no ISO and no build-provenance record is offered. The mirror
+  listing was not re-enumerated: the official channel is still the gate, and a mirror
+  that already showed an Android-11-era image cannot become manifest-derived evidence
+  while that is true.
+
+  Consequence: X2 remains OPEN on the same two facts, re-measured here. Nothing was
+  downloaded and no hash is claimed. Route (a) - a from-manifest build on a runner with
+  the disk for it - stays the only path that yields a "built from THIS lock" claim, and
+  the operator has not yet supplied a runner, so X2 stays blocked on host capacity
+  rather than on a missing source.
