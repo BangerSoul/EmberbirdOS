@@ -85,7 +85,7 @@ What it deliberately does **not** do: decide that X3–X5 are satisfied. A green
 - Screenshot at the Android launcher/home → **X4**: `x4-home.png`.
 - `adb connect 127.0.0.1:58526` → `adb devices` → `getprop sys.boot_completed` / `ro.build.version.release` / `ro.build.version.sdk` → **X4/X5**: `x5-adb.txt`, `x4-getprop.txt`.
 
-`tools/qemu/tests/Test-CaptureEvidence.ps1` exercises every branch above (33 assertions) against stubbed `adb` and launcher — no QEMU, no guest — so a change to the capture cannot quietly turn a failure into a pass.
+`tools/qemu/tests/Test-CaptureEvidence.ps1` exercises every branch above against stubbed `adb` and launcher — no QEMU, no guest — so a change to the capture cannot quietly turn a failure into a pass.
 
 ### 4.5 Failure & recovery evidence
 

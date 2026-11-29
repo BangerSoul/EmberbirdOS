@@ -337,7 +337,10 @@ $dryExit = $LASTEXITCODE
 $argv = ''
 foreach ($line in ($dryText -split "`n")) {
     $t = $line.Trim()
-    if ($t -match '^(?:"[^"]*qemu-system[^"]*"|\S*qemu-system\S*)\s') { $argv = $t; break }
+    # The launcher prints "$QemuExe $pretty" unquoted, so the path may contain spaces
+    # (C:\Program Files\qemu\...). Match the exe name plus at least one flag rather
+    # than anchoring on a space-free token, and take the first such line.
+    if ($t -match 'qemu-system[\w.-]*\.exe\s' -and $t -match '\s-[\w-]') { $argv = $t; break }
 }
 if ($dryExit -ne 0) { Fail "launcher -DryRun exited $dryExit; no resolved command line was produced." }
 if (-not $argv) {

@@ -510,6 +510,14 @@ def test_capture_evidence_invariants() -> None:
         "the shutdown no longer targets the pid it started",
     )
 
+    # The launcher prints "$QemuExe $pretty" unquoted, so an install under
+    # C:\Program Files used to make the argv line unmatchable and X3 empty.
+    check(
+        "the argv is found when the QEMU path contains spaces",
+        "qemu-system[\\w.-]*\\.exe" in src and "$argv = $t" in src,
+        "the resolved-argv match is anchored to a space-free path again",
+    )
+
     # Measured, not assumed: the props are read and then compared with the expected
     # values, so a mismatch is recorded with the observed value.
     check(

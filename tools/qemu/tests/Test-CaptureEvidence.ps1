@@ -92,7 +92,12 @@ if ($Check) {
 }
 if ($DryRun) {
     Write-Host 'resolved command line:'
-    Write-Host '  C:\qemu\qemu-system-x86_64.exe -m 4096 -machine q35,accel=whpx -device virtio-gpu-gfxstream-vulkan -netdev user,hostfwd=tcp::58526-:5555'
+    if ($env:LAUNCHER_DRYRUN_STYLE -eq 'space') {
+        Write-Host '  C:\Program Files\qemu\qemu-system-x86_64.exe -name EmberBirdOS -accel whpx'
+    }
+    else {
+        Write-Host '  C:\qemu\qemu-system-x86_64.exe -m 4096 -machine q35,accel=whpx -device virtio-gpu-gfxstream-vulkan -netdev user,hostfwd=tcp::58526-:5555'
+    }
     exit 0
 }
 Write-Output "boot: image=$Image adbport=$AdbPort"
@@ -181,6 +186,7 @@ function Reset-StubState {
     Remove-Item Env:LAUNCHER_REV -ErrorAction SilentlyContinue
     Remove-Item Env:CHECK_EXIT -ErrorAction SilentlyContinue
     Remove-Item Env:BOOT_EXIT_AFTER -ErrorAction SilentlyContinue
+    Remove-Item Env:LAUNCHER_DRYRUN_STYLE -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $env:STOP_FILE) { Remove-Item -LiteralPath $env:STOP_FILE -Force }
 }
 function New-EvidenceDir([string] $Name) {
@@ -263,6 +269,18 @@ try {
     $getprop = Get-Content -LiteralPath (Join-Path $dir 'x4-getprop.txt') -Raw
     Assert 'the getprop transcript keeps the raw reads' `
         (($getprop -match 'sys.boot_completed=1') -and ($getprop -match 'ro.build.version.sdk=33'))
+
+    # --- 2b. a QEMU path with spaces (C:\Program Files) --------------------
+    Section 'Resolved argv with spaces in the QEMU path'
+    $dir = New-EvidenceDir 'ev-spaced'
+    $env:LAUNCHER_DRYRUN_STYLE = 'space'
+    $r = Invoke-Capture -Dir $dir -LogName 'spaced.log'
+    $m = Get-Manifest $dir
+    Assert 'the capture still succeeds' ($r.ExitCode -eq 0) "exit $($r.ExitCode)"
+    Assert 'the argv with a spaced path is recorded, not dropped' `
+        ($null -ne $m -and $m.launcher.argv -match 'Program Files\\qemu\\qemu-system-x86_64\.exe') `
+        $(if ($null -ne $m) { $m.launcher.argv } else { '<no manifest>' })
+    Reset-StubState
 
     # --- 3. evidence is never silently replaced -----------------------------
     Section 'Overwrite protection'

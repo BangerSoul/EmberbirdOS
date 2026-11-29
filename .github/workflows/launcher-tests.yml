@@ -52,7 +52,7 @@ jobs:
       # The X3-X5 capture is what a provisioned host will actually run, and its
       # failure paths (no boot, offline adb, non-PNG, version mismatch) are the ones
       # that must never turn into a pass. Stubbed adb + launcher: no QEMU, no guest.
-      - name: Run the 33-assertion capture suite (Windows PowerShell 5.1)
+      - name: Run the X3-X5 capture suite (Windows PowerShell 5.1, stubbed adb + launcher)
         shell: powershell
         run: |
           .\tools\qemu\tests\Test-CaptureEvidence.ps1
