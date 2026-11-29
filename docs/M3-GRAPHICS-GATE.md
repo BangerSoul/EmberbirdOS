@@ -28,11 +28,23 @@ rendering into the virtio-gpu scanout.
 
 | # | Deliverable | Proof |
 |---|---|---|
-| A1 | Guest boots to a stable home screen with the pinned manifest image | Boot log + `dumpsys SurfaceFlinger` capture in `docs/evidence/M3/` |
+| A1 | Guest boots to a stable home screen with the pinned manifest image | Boot log + `dumpsys SurfaceFlinger` capture in `docs/evidence/M3a/` |
 | A2 | Two freeform windows composited simultaneously | Screen recording + `dumpsys SurfaceFlinger --list` |
 | A3 | 60 fps at 1080p for UI scrolling in the guest compositor | `dumpsys SurfaceFlinger --latency` histogram, not a screenshot |
 | A4 | No rendering errors in `logcat` for a 10-minute idle soak | Filtered logcat, zero `EGL_BAD_*` / gralloc failures |
 | A5 | Host-side CPU headroom measured | Per-core utilisation under idle and under scroll |
+
+**Evidence, in one command.** `tools/qemu/capture-graphics-evidence.ps1 <adb-serial>`
+attaches to the running guest (it never boots or stops a VM) and writes A1-A5 to
+`docs/evidence/M3a/`, with every artifact SHA-256'd into `a1-a5-evidence.json`. It fails
+closed: A1's GLES vendor must be mesa on virtio-gpu and its boot transcript must be non-empty,
+A2 counts distinct app layers and pulls a 10-second `screenrecord` MP4 (validated by its `ftyp`
+box, not just a file), A3 computes `(frames - 1) / span` from the `--latency` present timestamps
+(padding rows and a non-monotonic series are findings, not numbers), A4 requires zero `EGL_BAD_*`
+/ gralloc lines and no adb drop during the soak, and A5 samples the host with the scroll burst
+running inside the sample window. `-Check` is a read-only preflight; existing evidence needs
+`-Force`. `tools/qemu/tests/Test-CaptureGraphics.ps1` drives every fail-closed branch with a stub
+adb and asserts that a fabricated 30 fps series is recorded as 30 and rejected.
 
 **What M3a deliberately does not prove.** It says nothing about GPU acceleration, and
 its numbers must never be quoted as an acceleration result. A pass here means "the

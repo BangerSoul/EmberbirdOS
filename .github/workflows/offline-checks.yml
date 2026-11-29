@@ -58,3 +58,9 @@ jobs:
       # one proves that the capture's paths are not silently Windows-only.
       - name: Capture-evidence suite (pwsh)
         run: pwsh -NoProfile -File tools/qemu/tests/Test-CaptureEvidence.ps1
+
+      # The M3a graphics capture needs the same: no QEMU, no guest, no Windows. The
+      # stub adb is a bash script here, so a red case is the script's logic, not a
+      # PowerShell start-up timeout.
+      - name: Graphics-evidence suite (pwsh)
+        run: pwsh -NoProfile -File tools/qemu/tests/Test-CaptureGraphics.ps1
