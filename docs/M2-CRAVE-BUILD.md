@@ -504,7 +504,7 @@ now also clears the ticket's `eb/image/out/` before fetching: the copy + verify 
 below it would otherwise hash whatever the PREVIOUS pull left in the ticket and
 present it as this job's record — the artifact-level version of the self-witnessing
 that §2c documents for the audit. The stub client gained a `pull` mode and the same
-test file now pins all three subcommands (38 assertions at that point); pointed at the pre-fix
+test file now pins all three subcommands (37 assertions at that point); pointed at the pre-fix
 revision, the new assertions go red — including one that catches the old `pull`
 copying a stale `.iso` from a previous job into `image/out/`, where the X2 verifier
 then has to reject the whole record.
@@ -550,7 +550,7 @@ on screen) and the command still exits 1: *"answered with a diagnostic attached"
 *"answered"*. Against 303483 the same command now prints the job's real outcome —
 `finished`, `status 'done'`, `exit code 130`, `2h18m`, the job url — where the previous
 revision printed UNKNOWN. Scenario 9 of `tools/checks/test-crave-remote-build.sh` pins all
-of it (56 assertions across scenarios 1–9 at that point, 18 of them from scenario 9); the
+of it (55 assertions across scenarios 1–9 at that point, 18 of them from scenario 9); the
 control run against `540c549` goes red on 14 of those 18 — the other four assert the table
 fallback, which the previous revision already had.
 
@@ -592,7 +592,7 @@ and *no record of the job* each end in a message naming the condition, and none 
 ends in a verdict. `WATCH_ONCE=1` runs a single poll and exits — 0 while the job is
 active, 1 when the poll could not name a state — which is how scenario 10 of
 `tools/checks/test-crave-remote-build.sh` drives `watch` with no queue behind it
-(`WATCH_INTERVAL=0` and the stub client). Scenario 10 adds 33 assertions (89 overall);
+(`WATCH_INTERVAL=0` and the stub client). Scenario 10 adds 33 assertions (88 overall);
 the control run against `babd63e` goes red on 21 of them and on **nothing** in scenarios
 1–9, which is the point: this change must not alter what `status`/`log`/`pull` already
 do. Two of those reds are the old loop polling forever on a stub (`exit 124`, the
