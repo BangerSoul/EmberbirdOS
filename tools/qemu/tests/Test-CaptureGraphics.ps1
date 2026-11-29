@@ -111,6 +111,17 @@ if ($rest[0] -ne 'shell' -or $rest.Count -lt 2) { Out "stub adb: unexpected $($r
 $cmd = @($rest[1..($rest.Count - 1)])
 
 if ($cmd[0] -eq 'getprop') {
+    # Bare getprop dumps every property as "[name]: [value]"; the capture reads
+    # the whole set in one call. Without this branch the stub answers exit 0 with
+    # no output, which the gate reports as "property service is not answering".
+    if ($cmd.Count -eq 1) {
+        Out '[ro.build.version.release]: [13]'
+        Out '[ro.build.version.sdk]: [33]'
+        Out '[ro.build.fingerprint]: [BlissOS/arcadia-x86/x86_64:13/TQ3A.230805/eng:userdebug/test-keys]'
+        Out '[ro.product.model]: [Emberbird x86_64]'
+        Out ('[sys.boot_completed]: [' + $(if ($state -eq 'noboot') { '0' } else { '1' }) + ']')
+        exit 0
+    }
     $value = switch ($cmd[1]) {
         'sys.boot_completed'        { if ($state -eq 'noboot') { '0' } else { '1' } }
         'ro.build.version.release'  { '13' }
@@ -561,6 +572,34 @@ try {
     $r = Invoke-Capture -Dir (New-EvidenceDir 'ev-nolayer') -NoLayer -LogName 'nolayer.log'
     Assert 'A3 without a layer fails with exit 1' ($r.ExitCode -eq 1) "exit $($r.ExitCode)"
     Assert 'it asks for -Layer or -App' ($r.Text -match 'needs -Layer \(or -App')
+
+    # --- 7. stub parity ----------------------------------------------------
+    # Linux drives the bash stub and Windows drives the PowerShell one, so a
+    # branch added to only one of them is green here and fails the Windows job.
+    # That is how the missing bare-getprop branch shipped: the capture reads all
+    # properties in one getprop, the PS stub answered exit 0 with no output, and
+    # every Windows case failed on "the property service is not answering".
+    # These cases run the PowerShell stub directly, on any platform.
+    Section 'PowerShell stub answers the capture like the bash stub'
+    Reset-StubState
+    $psOut = (& $script:PsHost -NoProfile -ExecutionPolicy Bypass -File $stubAdbPs '-s' '127.0.0.1:58526' 'shell' 'getprop' 2>&1) -join "`n"
+    $propLines = @($psOut -split "`n" | Where-Object { $_ -match '^\[[^\]]+\]:\s*\[.*\]$' })
+    Assert 'bare getprop prints one [name]: [value] line per property' ($propLines.Count -eq 5) "$($propLines.Count) line(s)"
+    Assert 'bare getprop reports a booted guest' ($psOut -match '\[sys.boot_completed\]: \[1\]')
+    Reset-StubState 'noboot'
+    $psOut = (& $script:PsHost -NoProfile -ExecutionPolicy Bypass -File $stubAdbPs '-s' '127.0.0.1:58526' 'shell' 'getprop' 2>&1) -join "`n"
+    Assert 'bare getprop reports an unbooted guest as 0' ($psOut -match '\[sys.boot_completed\]: \[0\]')
+    Reset-StubState
+    $psOut = (& $script:PsHost -NoProfile -ExecutionPolicy Bypass -File $stubAdbPs '-s' '127.0.0.1:58526' 'shell' 'getprop' 'ro.build.version.sdk' 2>&1) -join "`n"
+    Assert 'a single-property getprop still answers' ($psOut.Trim() -eq '33') $psOut.Trim()
+
+    # The two verbs the -Check preflight and the A3 measurement depend on, so the
+    # parity covers more than one branch of the stub.
+    $list = (& $script:PsHost -NoProfile -ExecutionPolicy Bypass -File $stubAdbPs '-s' '127.0.0.1:58526' 'shell' 'dumpsys' 'SurfaceFlinger' '--list' 2>&1) -join "`n"
+    $apps = @($list -split "`n" | ForEach-Object { if ($_ -match '^SurfaceView\[([A-Za-z0-9_.]+)/') { $Matches[1] } } | Sort-Object -Unique)
+    Assert 'the layer list names the two app packages -Check reports' ($apps.Count -eq 2) ($apps -join ',')
+    $lat = (& $script:PsHost -NoProfile -ExecutionPolicy Bypass -File $stubAdbPs '-s' '127.0.0.1:58526' 'shell' 'dumpsys' 'SurfaceFlinger' '--latency' 2>&1) -join "`n"
+    Assert 'the latency dump starts with a refresh period' ((@($lat -split "`n")[0].Trim()) -match '^\d{5,}$') (@($lat -split "`n")[0])
 }
 finally {
     if (Test-Path -LiteralPath $script:Work) { Remove-Item -LiteralPath $script:Work -Recurse -Force -ErrorAction SilentlyContinue }

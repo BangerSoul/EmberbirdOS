@@ -686,6 +686,24 @@ def test_capture_graphics_invariants() -> None:
         "byte-identical" in suite and "Get-FileSha" in suite,
         "a substituted screenshot could satisfy the gate",
     )
+    # The suite drives the bash stub on Linux and the PowerShell stub on Windows,
+    # so a branch added to one and not the other is green here and red on the
+    # windows job. That is exactly how the missing bare-getprop branch shipped:
+    # the capture reads every property in one `getprop`, the PowerShell stub
+    # answered exit 0 with no output, and all of the Windows cases failed on
+    # "the property service is not answering".
+    check(
+        "both adb stubs answer a bare getprop",
+        "[ ${#cmd[@]} -eq 1 ]" in suite
+        and "(if ($state -eq 'noboot') { '0' } else { '1' })" in suite,
+        "one stub answers a bare getprop and the other returns nothing",
+    )
+    check(
+        "the suite runs the PowerShell stub itself, on any platform",
+        "-File $stubAdbPs" in suite
+        and "PowerShell stub answers the capture like the bash stub" in suite,
+        "PowerShell-only stub drift can only fail on the Windows job again",
+    )
 
 
 def main() -> int:

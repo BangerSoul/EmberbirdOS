@@ -134,6 +134,12 @@ than by a runtime error on the owner's machine:
   cache assertions.
 - Linux static checks (`tools/checks/check-powershell-static.py`) pin the same invariants
   so they cannot regress without a PowerShell runtime.
+- `Test-CaptureGraphics.ps1` carries two adb stubs, a bash one for Linux and a PowerShell
+  one for Windows, because `Save-Screencap` starts adb as a process. They drift: the
+  PowerShell stub once lacked the bare `getprop` branch, so the Linux run was green and
+  every Windows case failed on "the property service is not answering". A parity section
+  now runs the PowerShell stub directly on any platform, and the static checks refuse a
+  suite where only one stub answers a bare `getprop`.
 
 ## 5. Anti-goals
 
