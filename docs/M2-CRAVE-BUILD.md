@@ -593,6 +593,11 @@ ends in a verdict. `WATCH_ONCE=1` runs a single poll and exits — 0 while the j
 active, 1 when the poll could not name a state — which is how scenario 10 of
 `tools/checks/test-crave-remote-build.sh` drives `watch` with no queue behind it
 (`WATCH_INTERVAL=0` and the stub client). Scenario 10 adds 33 assertions (88 overall);
+scenario 11 adds 2 for a `python3` that cannot import PyYAML (90 overall), because that
+host used to be told `crave.yaml has no 'LOS 20' block` — a real CI failure on
+2026-11-29 that sent the operator to edit a file that was never wrong. The wrapper now
+names the missing parser and still stops; `offline-checks.yml` installs `pyyaml` so the
+merge itself is exercised there too.
 the control run against `babd63e` goes red on 21 of them and on **nothing** in scenarios
 1–9, which is the point: this change must not alter what `status`/`log`/`pull` already
 do. Two of those reds are the old loop polling forever on a stub (`exit 124`, the

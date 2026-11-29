@@ -24,6 +24,11 @@
 #   bash tools/crave/run-remote-build.sh pull     # fetch image/out/* back into this repo
 #   bash tools/crave/run-remote-build.sh stop     # stop the job on this workspace
 #
+# REQUIREMENTS on the host that runs this script: bash, git, and a python3 that can
+# `import yaml` (PyYAML). The crave.yaml guard and merge use a real YAML parser - a
+# pattern match would silently drop the base project's own keys - so a host without it
+# is stopped with a message naming PyYAML (see install_project_yaml).
+#
 # `status`, `log`, `watch` and `pull` are all PINNED to a job id ($JOB, else the record
 # `run` wrote to image/out/crave-job.txt) and all EXIT NONZERO when the client cannot
 # answer or answers with an error on its data stream: "I could not look" must never
@@ -282,6 +287,15 @@ ensure_ticket() {
 install_project_yaml() {
   local ours="$REPO_ROOT/crave.yaml"
   [ -f "$ours" ] || { printf 'note: no repo crave.yaml to install (skipping)\n'; return 0; }
+
+  # Preflight: the guard and merge below read crave.yaml with a real YAML parser. Without
+  # one, the guard's import fails, its exit code reads as "the block is missing", and the
+  # operator is sent to edit a crave.yaml that was never the problem - which is exactly
+  # what a CI runner with no PyYAML did on 2026-11-29. A missing parser must be named as
+  # a missing parser, and must still stop the run (the overrides cannot be verified).
+  if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+    die "python3 cannot import PyYAML, so crave.yaml cannot be read or merged safely. Install it on this host (python3 -m pip install pyyaml) - the overrides are merged by a real parser, not by a pattern match, because a wrong merge would silently drop the base project's own keys."
+  fi
 
   # Guard: our overrides must be keyed to the project name we are actually launching.
   # A silent name/id mismatch is what drops the overrides on a project switch.

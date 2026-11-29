@@ -790,6 +790,24 @@ else
   bad "watch's pull was unpinned or never ran"; sed 's/^/         /' "$STUB_ARGV"
 fi
 
+# A python3 without PyYAML must be told so. The guard and merge read crave.yaml with a
+# real YAML parser, so a missing parser used to present as "crave.yaml has no 'LOS 20'
+# block" - sending the operator to edit a file that was never wrong. CI's ubuntu runner
+# is exactly such a host (2026-11-29), so this branch is not hypothetical.
+SHIMDIR="$T/py-no-yaml"; mkdir -p "$SHIMDIR"
+printf 'raise ImportError("yaml is not installed")\n' > "$SHIMDIR/yaml.py"
+out="$( cd "$TICKET" && PYTHONPATH="$SHIMDIR" JOB=777777 TICKET_DIR="$TICKET" \
+        CRAVE_SHIM="$STUB" bash "$SCRIPT" status 2>&1 )" && rc=0 || rc=$?
+if [ "$rc" -ne 0 ]; then
+  pass "a python3 without PyYAML stops the run (rc=$rc)"
+else
+  bad "a missing PyYAML was not detected"; printf '%s\n' "$out" | sed 's/^/         /'
+fi
+case "$out" in
+  *PyYAML*) pass "the message names PyYAML, not a missing project block" ;;
+  *) bad "a missing PyYAML was misreported as something else"; printf '%s\n' "$out" | sed 's/^/         /' ;;
+esac
+
 echo
 if [ "$fail" = 0 ]; then
   echo "crave run-remote-build.sh offline test: PASS"
