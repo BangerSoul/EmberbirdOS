@@ -33,7 +33,7 @@
 
 ## 0.1 Governance & milestone gate spine
 
-**M0 is ACCEPTED and frozen.** The launcher (`tools/qemu/launch-emberbird.ps1`), its adversarial corrections A–G, and its durable regression suite (`tools/qemu/tests/Test-Launcher.ps1`, 17/17 passing) are the one shipped concrete artifact. Acceptance of M0 does **not** authorize the Android runtime.
+**M0 is ACCEPTED and frozen.** The launcher (`tools/qemu/launch-emberbird.ps1`), its adversarial corrections A–G, and its durable regression suite (`tools/qemu/tests/Test-Launcher.ps1`, 28 assertions, green) are the one shipped concrete artifact. Acceptance of M0 does **not** authorize the Android runtime.
 
 **Governance rule (binding, verbatim):** *No production Native Android Runtime implementation begins merely because the launcher is green. M1 must first establish the guest-image, source provenance, kernel, graphics, compatibility, and licensing architecture.*
 
