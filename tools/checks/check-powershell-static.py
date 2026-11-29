@@ -2,7 +2,7 @@
 """Static checks for the PowerShell tooling -- what can be proven WITHOUT a PowerShell runtime.
 
 WHY THIS EXISTS
-    Neither this sandbox nor a Linux CI runner has ``pwsh``/``powershell``, so
+    Neither this sandbox nor a Linux CI runner ships ``pwsh``/``powershell``, so
     nothing about ``tools/qemu/launch-emberbird.ps1`` or ``provision-host.ps1``
     could be verified locally: the only feedback was a ``windows-latest`` job
     minutes later. That is a bad loop to make a small edit in, and it is how a
@@ -45,11 +45,15 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 LAUNCHER = os.path.join(REPO, "tools", "qemu", "launch-emberbird.ps1")
 PROVISIONER = os.path.join(REPO, "tools", "qemu", "provision-host.ps1")
 LAUNCHER_SUITE = os.path.join(REPO, "tools", "qemu", "tests", "Test-Launcher.ps1")
+CAPTURE = os.path.join(REPO, "tools", "qemu", "capture-boot-evidence.ps1")
+CAPTURE_SUITE = os.path.join(REPO, "tools", "qemu", "tests", "Test-CaptureEvidence.ps1")
 
 PS_FILES = (
     ("launch-emberbird.ps1", LAUNCHER),
     ("provision-host.ps1", PROVISIONER),
     ("Test-Launcher.ps1", LAUNCHER_SUITE),
+    ("capture-boot-evidence.ps1", CAPTURE),
+    ("Test-CaptureEvidence.ps1", CAPTURE_SUITE),
 )
 
 #: Symbols deleted during earlier refactoring of the launcher. The Windows suite
@@ -421,6 +425,128 @@ def test_launcher_qemu_arguments() -> None:
     )
 
 
+def test_capture_evidence_invariants() -> None:
+    print("== capture-boot-evidence: X3-X5 gates ==")
+    src = read(CAPTURE)
+    suite = read(CAPTURE_SUITE)
+
+    # M2 evidence must name the M0 revision that produced it, so the default gate is
+    # the approved one and it is a documented default, not a hidden constant.
+    check(
+        "the revision gate defaults to the approved m0-r1",
+        "[string] $ExpectRevision = 'm0-r1'" in src,
+        "the capture no longer ties itself to the approved launcher revision",
+    )
+
+    # A mismatch must stop the run before a 25-minute boot, not after it: the gate
+    # has to sit before the boot section in the file.
+    gate = src.find("is not the expected")
+    boot = src.find("Section 'Boot'")
+    check(
+        "a revision mismatch stops before the boot",
+        0 <= gate < boot,
+        "the revision gate moved after the boot, so a wrong revision still burns a boot",
+    )
+
+    # Fail closed: the verdict is computed, and the only PASS banner sits behind the
+    # failure count. A hardcoded pass is exactly the defect this suite exists for.
+    check(
+        "the verdict is computed from the findings",
+        "$result = 'fail'" in src and "$result = 'pass'" in src,
+        "the manifest verdict is no longer derived from the failures",
+    )
+    pass_banner = src.find("RESULT: PASS")
+    guard = src.rfind("if ($script:Failures -gt 0)", 0, pass_banner)
+    check(
+        "the PASS banner is behind the failure count",
+        pass_banner > 0 and guard > 0,
+        "a PASS can be printed while findings exist",
+    )
+
+    # Evidence is not silently replaced: a second run needs -Force.
+    check(
+        "existing evidence needs -Force to be replaced",
+        "if (-not $Force)" in src and "refusing to overwrite" in src,
+        "a re-run can overwrite the evidence of an earlier boot",
+    )
+
+    # sys.boot_completed is compared exactly. -match '1' would accept '10', '1,0'
+    # and a banner line, and X4 would pass on a guest that never booted.
+    check(
+        "sys.boot_completed is compared exactly",
+        "if ($bootCompleted -eq '1')" in src and "$bootCompleted -match" not in src,
+        "the boot signal is matched loosely",
+    )
+
+    # adb on Windows ends lines with CRLF; the value is normalized before comparison
+    # so the transcript and the verdict agree.
+    check(
+        "adb output is normalized before comparison",
+        'replace "`r"' in src,
+        "CRLF from adb would break the exact comparisons",
+    )
+
+    # The screenshot must be the guest's bytes, copied from the child's raw stdout;
+    # decoding exec-out as text corrupts every 0x0A/0x0D in the PNG.
+    check(
+        "the screencap is copied as bytes",
+        "BaseStream.CopyTo" in src and "Encoding Byte" not in src,
+        "the screenshot no longer bypasses text decoding",
+    )
+    check(
+        "PNG dimensions come from the IHDR",
+        "[int] $bytes[16] * 16777216" in src,
+        "the screenshot dimensions are not parsed from the captured bytes",
+    )
+
+    # Only the process this script started is stopped, by pid and tree. Killing by
+    # image name would take out an unrelated QEMU, including the user's own.
+    check(
+        "only the started launcher is stopped, by pid",
+        "Stop-ProcessTree -ProcessId $launcherProc.Id" in src
+        and "taskkill.exe /PID" in src
+        and "Stop-Process -Name" not in src
+        and "Get-Process -Name" not in src,
+        "the shutdown no longer targets the pid it started",
+    )
+
+    # The launcher prints "$QemuExe $pretty" unquoted, so an install under
+    # C:\Program Files used to make the argv line unmatchable and X3 empty.
+    check(
+        "the argv is found when the QEMU path contains spaces",
+        "qemu-system[\\w.-]*\\.exe" in src and "$argv = $t" in src,
+        "the resolved-argv match is anchored to a space-free path again",
+    )
+
+    # Measured, not assumed: the props are read and then compared with the expected
+    # values, so a mismatch is recorded with the observed value.
+    check(
+        "release/sdk are measured and then checked",
+        "$props[$name] = $value" in src and "$release -ne $ExpectRelease" in src,
+        "the guest version is no longer read from the guest",
+    )
+
+    check(
+        "preconditions exit 2 and evidence failures exit 1",
+        "exit 2" in src and "exit 1" in src,
+        "the exit contract changed",
+    )
+
+    # The suite has to drive every fail-closed branch; a stub state that is never
+    # used is a branch nobody has run.
+    for state in ("noboot", "wrongver", "offline", "badpng"):
+        check(
+            "the suite exercises the %s failure" % state,
+            "STUB_STATE = '%s'" % state in suite,
+            "a fail-closed branch lost its regression case",
+        )
+    check(
+        "the suite checks the screenshot byte-for-byte",
+        "byte-identical" in suite and "Get-FileSha" in suite,
+        "the suite no longer proves the artifact is the guest's own bytes",
+    )
+
+
 def main() -> int:
     print("EmberbirdOS - PowerShell static checks (no PowerShell runtime required)")
     print()
@@ -431,13 +557,15 @@ def main() -> int:
     test_launcher_dryrun_fast_path()
     test_launcher_qemu_arguments()
     test_provisioner_extraction()
+    test_capture_evidence_invariants()
 
     print()
     print("== summary ==")
     print("  %d passed, %d failed" % (len(PASSED), len(FAILED)))
     print(
         "  NOTE: these are source-level checks only. Parsing and running the scripts"
-        " still requires the windows-latest job."
+        " requires PowerShell: the windows-latest job, or pwsh 7 on any platform"
+        " (tools/qemu/tests/Test-CaptureEvidence.ps1 runs under both)."
     )
     if FAILED:
         for name in FAILED:

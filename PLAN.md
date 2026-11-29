@@ -33,7 +33,7 @@
 
 ## 0.1 Governance & milestone gate spine
 
-**M0 is ACCEPTED and frozen.** The launcher (`tools/qemu/launch-emberbird.ps1`), its adversarial corrections A–G, and its durable regression suite (`tools/qemu/tests/Test-Launcher.ps1`, 17/17 passing) are the one shipped concrete artifact. Acceptance of M0 does **not** authorize the Android runtime.
+**M0 is ACCEPTED and frozen.** The launcher (`tools/qemu/launch-emberbird.ps1`), its adversarial corrections A–G, and its durable regression suite (`tools/qemu/tests/Test-Launcher.ps1`, 28 assertions, green) are the one shipped concrete artifact. Acceptance of M0 does **not** authorize the Android runtime.
 
 **Governance rule (binding, verbatim):** *No production Native Android Runtime implementation begins merely because the launcher is green. M1 must first establish the guest-image, source provenance, kernel, graphics, compatibility, and licensing architecture.*
 
@@ -470,7 +470,7 @@ These are deliberately deferred to the milestone where evidence appears — not 
 **▶ M2 in execution — the remaining, host/runner-dependent work:**
 
 9. **M2 X2 (guest artifact)** — build from the locked manifest with the one shared recipe [`tools/guest-build/build-from-manifest.sh`](tools/guest-build/build-from-manifest.sh), executed **remotely on Crave** ([`docs/M2-CRAVE-BUILD.md`](docs/M2-CRAVE-BUILD.md)) or on a big-disk runner ([`guest-build.yml`](.github/workflows/guest-build.yml), `mode=build-from-manifest`). The local machine has ~104 GB free against ~300+ GB needed, so the build happens off-machine — and **no provenance-usable prebuilt exists to shortcut it** ([`docs/evidence/M2/x2-artifact-availability.txt`](docs/evidence/M2/x2-artifact-availability.txt)).
-10. **M2 X3–X5 (boot, usable UI, ADB liveness)** — provision QEMU + OVMF on the Windows host ([`tools/qemu/provision-host.ps1`](tools/qemu/provision-host.ps1) `-InstallQemu` / `-FetchPlatformTools`), then boot the X2 artifact with the frozen `launch-emberbird.ps1` and capture the `sys.boot_completed=1` + `adb devices` evidence. **Blocked on that host provisioning** — see the M2 execution appendix.
+10. **M2 X3–X5 (boot, usable UI, ADB liveness)** — provision QEMU + OVMF on the Windows host ([`tools/qemu/provision-host.ps1`](tools/qemu/provision-host.ps1) `-InstallQemu` / `-FetchPlatformTools`), then run [`tools/qemu/capture-boot-evidence.ps1`](tools/qemu/capture-boot-evidence.ps1) once: it drives the frozen `launch-emberbird.ps1` through `-Check`/`-DryRun`/boot and captures the `sys.boot_completed=1`, screencap and `adb devices` evidence, hashed, into `docs/evidence/M2/` — failing closed with `result: "fail"` and the observed values when a criterion is not met. Its failure paths are regression-tested by [`tools/qemu/tests/Test-CaptureEvidence.ps1`](tools/qemu/tests/Test-CaptureEvidence.ps1) (stubbed adb/launcher: no host, no guest). **Blocked on that host provisioning** — see the M2 execution appendix.
 11. **Then M3a (Graphics Proof: 2D correct at 60 fps)** — the gate that *closes* Graphics Proof, on stock QEMU with no host GPU, with hard evidence in `docs/evidence/M3a/`. **M3b** (`GRFX-GATE-01`: custom EmberbirdOS-QEMU-Windows vs. crosvm-on-Windows) opens after M3a sign-off, runs timeboxed alongside M4 and **never gates it** ([`docs/M3-GRAPHICS-GATE.md`](docs/M3-GRAPHICS-GATE.md)).
 12. **Then the feature roadmap** — virtio-net + ADB + `emberbirdctl` skeleton (Rust) and onward, milestone-by-milestone per [§8](#8-phased-roadmap--milestones), each gated on its exit test, nothing left half-wired.
 
