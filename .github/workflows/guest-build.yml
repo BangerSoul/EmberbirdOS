@@ -67,9 +67,14 @@ on:
         default: bliss_x86_64-userdebug
         required: false
       make_target:
-        description: 'make target'
+        description: 'make target (ignored when partitions is set)'
         type: string
         default: iso_img
+        required: false
+      partitions:
+        description: '(build-from-manifest) comma-separated partition targets to build on SEPARATE builders, e.g. systemimage,vendorimage. Each builder must clear the full disk floor on its own - partitions never share a filesystem.'
+        type: string
+        default: ''
         required: false
 
 permissions:
@@ -149,36 +154,86 @@ jobs:
   # ---------------------------------------------------------------------------
   # mode=build-from-manifest - needs real disk; self-hosted, larger runner, or Crave.
   # ---------------------------------------------------------------------------
-  preflight:
-    name: preflight (disk/RAM/tools)
+  # ---------------------------------------------------------------------------
+  # plan - measure THIS runner and decide what it can build. A label is not evidence:
+  # `self-hosted`, a larger-runner label and a provider label (nscloud-*) all say
+  # nothing about the disk behind them, so the numbers come from df/procfs/nproc and
+  # go through tools/ci/runner-plan.py - the one place the floors and the partition
+  # split are decided. The recipe re-checks the same floors itself; this job exists so
+  # a runner is rejected in 15 seconds instead of inside `repo sync`.
+  # ---------------------------------------------------------------------------
+  plan:
+    name: plan (measured capacity -> shards)
     if: ${{ inputs.mode == 'build-from-manifest' }}
     runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 15
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      - name: Check build capacity
+      - name: Measure the build filesystem, RAM and tools
+        id: measure
+        env:
+          WORKSPACE_DIR: ${{ runner.workspace }}/aosp
+          PARTITIONS: ${{ inputs.partitions }}
         run: |
           set -euo pipefail
-          avail_gb=$(( $(df -Pk . | awk 'NR==2 {print $4}') / 1024 / 1024 ))
+          mkdir -p "$WORKSPACE_DIR"
+          # Measure the filesystem the build WRITES to, not the small checkout.
+          disk_gb=$(( $(df -Pk "$WORKSPACE_DIR" | awk 'NR==2 {print $4}') / 1024 / 1024 ))
           mem_gb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 / 1024 ))
-          echo "available disk: ${avail_gb} GB | RAM: ${mem_gb} GB | cpus: $(nproc)"
+          cpus=$(nproc)
+          seeded=""
+          if [ -e "$WORKSPACE_DIR/.repo" ]; then seeded="--seeded"; fi
+          echo "disk ${disk_gb} GB | RAM ${mem_gb} GB | cpus ${cpus} | seeded=${seeded:-no}"
           missing=""
           for t in git python3 curl make; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
           if [ -n "$missing" ]; then echo "::error::missing build tools:$missing"; exit 1; fi
-          if [ "$avail_gb" -lt 300 ]; then
-            echo "::error::only ${avail_gb} GB free; a sync + build needs ~300+ GB. Use mode=prebuilt-provenance, point runner_label at a machine with the disk, or build on Crave (docs/M2-CRAVE-BUILD.md)."
-            exit 1
-          fi
-          if [ "$mem_gb" -lt 15 ]; then
-            echo "::error::only ${mem_gb} GB RAM; expect the AOSP build to be killed. 16 GB is the practical floor."
-            exit 1
-          fi
-          echo "preflight OK"
+          args=(--disk-gb "$disk_gb" --mem-gb "$mem_gb" --cpus "$cpus")
+          [ -n "$seeded" ] && args+=(--seeded)
+          [ -n "$PARTITIONS" ] && args+=(--partitions "$PARTITIONS")
+          python3 tools/ci/runner-plan.py "${args[@]}" --json | tee runner-plan.json
+          # --check prints the verdict and exits 1 with the shortfall, which fails the job.
+          python3 tools/ci/runner-plan.py "${args[@]}" --check
 
+      - name: Export the shard matrix
+        id: plan
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          plan = json.load(open('runner-plan.json'))
+          with open(sys.argv[1], 'a', encoding='utf-8') as out:
+              out.write('shards=' + json.dumps(plan['shards']) + '\n')
+          print('shards:', json.dumps(plan['shards']))
+          PY
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2-runner-plan
+          path: runner-plan.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # build - one job per shard. Without `partitions` the planner returns a single
+  # `iso_img` shard, so the common path is unchanged. With partitions, each partition
+  # target (systemimage, vendorimage, ...) is its own builder: they cannot share a
+  # filesystem, so N partitions means N machines that each clear the floor.
+  # ---------------------------------------------------------------------------
   build-from-manifest:
-    name: X2 build from the pinned manifest
-    needs: preflight
+    name: X2 build ${{ matrix.shard.make_target }}
+    needs: plan
     if: ${{ inputs.mode == 'build-from-manifest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     runs-on: ${{ inputs.runner_label }}
     # GitHub caps hosted jobs at 6h; a from-source AOSP build can exceed that. Another
     # reason this mode belongs on a self-hosted runner or Crave.
@@ -205,7 +260,7 @@ jobs:
       - name: Build from the locked manifest
         env:
           LUNCH_TARGET: ${{ inputs.lunch_target }}
-          MAKE_TARGET: ${{ inputs.make_target }}
+          MAKE_TARGET: ${{ matrix.shard.make_target }}
           MANIFEST_REVISION: ${{ steps.pin.outputs.revision }}
           WORKSPACE: ${{ runner.workspace }}/aosp
         run: bash tools/guest-build/build-from-manifest.sh
@@ -213,7 +268,7 @@ jobs:
       - name: Upload the X2 record + artifact manifest
         uses: actions/upload-artifact@v4
         with:
-          name: m2-guest-image-provenance
+          name: m2-guest-shard-${{ matrix.shard.name }}
           path: |
             image/out/x2-provenance.json
             image/out/artifacts.txt
@@ -221,11 +276,68 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  # ---------------------------------------------------------------------------
+  # collect - one shard is the ordinary X2 hand-off. Several shards are recorded with
+  # their hashes so the partition images can be assembled later; this job does NOT
+  # claim a merged image: that needs lpmake/simg2img from a real AOSP checkout, and a
+  # merge nobody ran is exactly the kind of claim this repo refuses to make.
+  # ---------------------------------------------------------------------------
+  collect-shards:
+    name: collect shards (merge hand-off)
+    needs: [plan, build-from-manifest]
+    if: ${{ always() && needs.build-from-manifest.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download every shard's outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: m2-guest-shard-*
+          path: shards
+
+      - name: Record the shards and their hashes
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          root = pathlib.Path('shards')
+          records = []
+          for path in sorted(p for p in root.rglob('*') if p.is_file()):
+              h = hashlib.sha256()
+              with path.open('rb') as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b''):
+                      h.update(chunk)
+              parts = path.relative_to(root).parts
+              records.append({
+                  'shard': parts[0] if len(parts) > 1 else 'single',
+                  'file': str(path.relative_to(root)),
+                  'bytes': path.stat().st_size,
+                  'sha256': h.hexdigest(),
+              })
+          doc = {
+              'kind': 'M2 X2 partition shards',
+              'shard_count': len({r['shard'] for r in records}),
+              'files': records,
+              'merge_status': 'hand-off: assembling one flashable image from these shards needs lpmake/simg2img from a real AOSP checkout; nobody ran it, so no merged image is claimed',
+          }
+          pathlib.Path('merge-manifest.json').write_text(json.dumps(doc, indent=2) + '\n')
+          print(json.dumps(doc, indent=2))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m2-partition-shards
+          path: merge-manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Where to go next
         run: |
-          echo "X2 record uploaded. To close X2 and complete M2 (X3-X5), on a Windows 11 host with WHPX + QEMU:"
-          echo "  1. fetch the image + x2-provenance.json from the build host (Crave: crave pull image/out/)"
-          echo "  2. verify the image's sha256 against the record, and commit the record under docs/evidence/M2/"
+          echo "Shard records uploaded. To close X2 and complete M2 (X3-X5), on a Windows 11 host with WHPX + QEMU:"
+          echo "  1. fetch the image(s) + x2-provenance.json from the build host (Crave: crave pull image/out/)"
+          echo "  2. verify each image's sha256 against the record, and commit the record under docs/evidence/M2/"
           echo "  3. .\\tools\\qemu\\provision-host.ps1 -Check"
           echo "  4. .\\tools\\qemu\\launch-emberbird.ps1 -Image <path> -DryRun   # X3"
           echo "  5. .\\tools\\qemu\\launch-emberbird.ps1 -Image <path>          # X4"
