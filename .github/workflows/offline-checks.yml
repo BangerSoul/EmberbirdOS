@@ -43,8 +43,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install pytest (the only non-stdlib dependency of the contracts)
-        run: python3 -m pip install --quiet --disable-pip-version-check pytest
+      - name: Install pytest and PyYAML (contracts + the crave wrapper's yaml merge)
+        run: python3 -m pip install --quiet --disable-pip-version-check pytest pyyaml
 
       - name: Offline check suite (bash + python; includes the PowerShell static checks)
         run: bash tools/checks/run-offline-checks.sh
