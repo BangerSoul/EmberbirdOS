@@ -363,15 +363,20 @@ MANIFEST_XML
   # using /opt/crave/resync.sh ... since resync automatically handles conflicts".
   # It resolves paths relative to the repo root, which is why WORKSPACE must be one.
   # It is absent off-Crave (local/CI), where the plain sync below still applies.
+  # --prune on every sync: remote-tracking refs whose branches were deleted upstream are
+  # dropped, so repeated re-syncs on a long-lived builder stop accumulating dead refs and
+  # their packs. It only removes refs, never a tracked checkout, and the lock pins
+  # immutable SHAs/tags - there is nothing here that a pruned ref could still be needed
+  # for. Crave's resync.sh keeps its own policy; the plain syncs carry the flag.
   if [ -x /opt/crave/resync.sh ]; then
     log "repo sync via /opt/crave/resync.sh (Crave conflict-tolerant sync; multi-hundred-GB step)"
     /opt/crave/resync.sh || {
       log "resync.sh returned non-zero - falling back to a plain repo sync"
-      repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync
+      repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync --prune
     }
   else
     log "repo sync (this is the multi-hour, multi-hundred-GB step)"
-    repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync
+    repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync --prune
   fi
 
   # Defense in depth, made XML-authoritative.
@@ -458,7 +463,7 @@ PY
     printf '  missing (%s): %s\n' "${#missing_projects[@]}" "${missing_projects[*]}"
     # Targeted sync of just the missing project paths - never a full re-sync (Crave rule).
     # --no-manifest-update so this never re-consults the manifests remote ref either.
-    if ! repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync "${missing_projects[@]}"; then
+    if ! repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync --prune "${missing_projects[@]}"; then
       die "targeted sync of the missing projects failed: ${missing_projects[*]}. The active manifest is the frozen lock (all immutable SHAs/tags), so this is a fetch/network fault, not a moving-ref 404 - retry, or re-cut the lock only if a pinned SHA has become unreachable upstream (tools/manifest/resolve-manifest-lock.py)."
     fi
     # Post-sync verification: 100% of the authoritative set must now exist on disk.
@@ -802,7 +807,7 @@ PY
     # Either way the sync is scoped to the drifted paths only - never full-tree.
     if ! repo sync -l --force-sync "${drifted_paths[@]}"; then
       log "local-only sync could not satisfy the locked revisions (expected on a depth-1 pre-seeded tree) - falling back to a targeted network sync of the same paths"
-      repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync "${drifted_paths[@]}" \
+      repo sync -c -j"$SYNC_JOBS" --no-manifest-update --no-tags --force-sync --prune "${drifted_paths[@]}" \
         || die "re-sync of the drifted projects failed (see above). The locked revisions must be fetchable from their remotes; if a pinned SHA is unreachable upstream, re-cut the lock (tools/manifest/resolve-manifest-lock.py)."
     fi
     # Re-resolve BEFORE the re-audit, not just before the canonical check below.
